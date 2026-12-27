@@ -163,8 +163,8 @@ If initialization fails, check:
 
 ```bash
 # Enable debug logging
-export LEXICAL_LORO_LOG_LEVEL=DEBUG
-lexical-loro-server
+export LORO_SYNC_LOG_LEVEL=DEBUG
+loro-sync-server
 ```
 
 ## Best Practices Summary

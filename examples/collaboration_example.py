@@ -9,7 +9,7 @@ This example demonstrates how to use LexicalModel for simulating real-time
 collaboration between multiple users using Loro's CRDT capabilities.
 """
 
-from lexical_loro.model.lexical_loro import LexicalModel
+from loro_sync.model.loro_sync import LexicalModel
 import json
 
 def main():

@@ -36,7 +36,7 @@ import { Editor, LexicalProvider } from '@datalayer/docs';
 import {
   CollaborationContext,
   type CollaborationContextType,
-} from '@datalayer/lexical-loro';
+} from '@datalayer/loro-sync';
 import { useCollaboratorColor } from '@datalayer/primer-addons';
 import { McpToolsMenu } from './McpToolsMenu';
 
@@ -44,7 +44,7 @@ import { McpToolsMenu } from './McpToolsMenu';
 const DEFAULT_WEBSOCKET_URL = 'ws://localhost:3002';
 
 /** The room two panes have to agree on to see each other. */
-const DEFAULT_ROOM = 'lexical-loro-example';
+const DEFAULT_ROOM = 'loro-sync-example';
 
 /**
  * Who a pane says it is. The colour its caret wears is the theme's collaborator

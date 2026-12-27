@@ -1,6 +1,6 @@
 # Documentation Overview
 
-This document provides an overview of all available documentation for the Lexical Loro project.
+This document provides an overview of all available documentation for the Loro Sync project.
 
 ## Quick Navigation
 

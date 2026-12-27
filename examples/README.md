@@ -2,7 +2,7 @@
 
 [![Become a Sponsor](https://img.shields.io/static/v1?label=Become%20a%20Sponsor&message=%E2%9D%A4&logo=GitHub&style=flat&color=1ABC9C)](https://github.com/sponsors/datalayer)
 
-# ✍️ 🦜 Lexical Loro Examples
+# ✍️ 🦜 Loro Sync Examples
 
 This directory contains practical examples demonstrating how to use LexicalModel as a standalone library for various use cases.
 
@@ -56,7 +56,7 @@ python examples/collaboration_example.py
 
 All examples require:
 - Python 3.11+
-- `lexical-loro` package installed
+- `loro-sync` package installed
 - `loro-crdt` Python package
 
 ## Installation
@@ -92,7 +92,7 @@ python -m examples.collaboration_example
 🚀 LexicalModel Memory-only Example
 ==================================================
 1. Creating a new document...
-   ✅ Created document: LoroModel(blocks=0, source='Lexical Loro', version='0.34.0', mode=subscribed)
+   ✅ Created document: LoroModel(blocks=0, source='Loro Sync', version='0.34.0', mode=subscribed)
 
 2. Adding content...
    ✅ Added title
@@ -170,7 +170,7 @@ These examples can be adapted for web applications:
 ```python
 # Flask integration example
 from flask import Flask, request, jsonify
-from lexical_loro.model.lexical_model import LexicalModel
+from loro_sync.model.lexical_model import LexicalModel
 
 app = Flask(__name__)
 models = {}
@@ -196,7 +196,7 @@ You can also use these examples as a basis for testing your own integrations:
 ```python
 # Test your integration
 from examples.memory_only_example import extract_text_from_block
-from lexical_loro.model.lexical_model import LexicalModel
+from loro_sync.model.lexical_model import LexicalModel
 
 def test_my_integration():
     model = LexicalModel.create_document("test-doc")

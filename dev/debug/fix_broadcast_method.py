@@ -7,7 +7,7 @@ Quick fix for the corrupted broadcast_change method in lexical_model.py
 """
 
 # Read the file
-with open('/home/echarles/Content/datalayer-osp/src/tech/lexical/lexical-loro/lexical_loro/model/lexical_model.py', 'r') as f:
+with open('/home/echarles/Content/datalayer-osp/src/tech/loro/sync/loro_sync/model/lexical_model.py', 'r') as f:
     content = f.read()
 
 # Find the start and end of the corrupted method
@@ -78,7 +78,7 @@ new_method = '''    async def broadcast_change(self, doc_id: str, message_type: 
 new_content = before + new_method + after
 
 # Write back
-with open('/home/echarles/Content/datalayer-osp/src/tech/lexical/lexical-loro/lexical_loro/model/lexical_model.py', 'w') as f:
+with open('/home/echarles/Content/datalayer-osp/src/tech/loro/sync/loro_sync/model/lexical_model.py', 'w') as f:
     f.write(new_content)
 
 print("✅ Fixed broadcast_change method corruption")

@@ -57,7 +57,7 @@ export default defineConfig(({mode}) => ({
       // build in between. @datalayer/docs's own import of the package lands
       // here too, so the page holds one copy. Consumers still get `lib`.
       {
-        find: /^@datalayer\/lexical-loro$/,
+        find: /^@datalayer\/loro-sync$/,
         replacement: fileURLToPath(new URL('./src/index.ts', import.meta.url)),
       },
       /*

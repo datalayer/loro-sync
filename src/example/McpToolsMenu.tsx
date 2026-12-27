@@ -83,7 +83,7 @@ export function McpToolsMenu({ room }: { room: string }): JSX.Element {
     if (clientRef.current) {
       return clientRef.current;
     }
-    const next = new Client({ name: 'lexical-loro-example', version: '1.0.0' });
+    const next = new Client({ name: 'loro-sync-example', version: '1.0.0' });
     await next.connect(new StreamableHTTPClientTransport(new URL(url)));
     clientRef.current = next;
     return next;

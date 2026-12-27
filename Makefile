@@ -37,7 +37,7 @@ start: example ## run example
 
 publish-npm: clean build ## publish-npm
 	npm publish
-	echo open https://www.npmjs.com/package/@datalayer/lexical-loro
+	echo open https://www.npmjs.com/package/@datalayer/loro-sync
 
 publish-pypi: # publish the pypi package
 	git clean -fdx && \
@@ -45,4 +45,4 @@ publish-pypi: # publish the pypi package
 	@exec echo
 	@exec echo twine upload ./dist/*-py3-none-any.whl
 	@exec echo
-	@exec echo https://pypi.org/project/lexical-loro/#history
+	@exec echo https://pypi.org/project/loro-sync/#history

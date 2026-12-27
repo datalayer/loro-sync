@@ -28,7 +28,7 @@ class LoroModel:
                 "version": 1
             },
             "lastSaved": int(time.time() * 1000),
-            "source": "Lexical Loro",
+            "source": "Loro Sync",
             "version": "0.34.0"
         }
         
@@ -207,8 +207,8 @@ def demo_blog_post():
      .add_subtitle("The Problem with Traditional Editors")
      .add_paragraph("Most text editors were designed for single-user scenarios.")
      .add_bold_text("Real-time collaboration often results in conflicts and lost work.")
-     .add_subtitle("Enter Lexical-Loro")
-     .add_paragraph("Lexical-Loro combines Facebook's Lexical with Loro's CRDT technology.")
+     .add_subtitle("Enter Loro Sync")
+     .add_paragraph("Loro Sync combines Facebook's Lexical with Loro's CRDT technology.")
      .add_section("Key Benefits")
      .add_paragraph("• Conflict-free collaborative editing")
      .add_paragraph("• Rich text formatting support")

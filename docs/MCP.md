@@ -55,7 +55,7 @@ Load a document by its unique identifier.
       "version": 1
     },
     "lastSaved": 1756575641097,
-    "source": "Lexical Loro",
+    "source": "Loro Sync",
     "version": "0.34.0"
   },
   "container_id": "my-document"
@@ -124,18 +124,18 @@ Insert a text paragraph at a specific index position.
 
 ### As a script
 ```bash
-lexical-loro-mcp-server
+loro-sync-mcp-server
 ```
 
 ### As a module
 ```bash
-python -m lexical_loro.mcp
+python -m loro_sync.mcp
 ```
 
 ### Programmatically
 ```python
 import asyncio
-from lexical_loro.mcp.server import LexicalMCPServer
+from loro_sync.mcp.server import LexicalMCPServer
 
 async def run_server():
     server = LexicalMCPServer()

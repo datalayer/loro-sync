@@ -2,7 +2,7 @@
 # Distributed under the terms of the MIT License.
 
 """
-MCP Server for Lexical-Loro Integration
+MCP Server for Loro Sync Integration
 
 This module provides MCP (Model Context Protocol) tools for managing collaborative
 documents using Lexical JSON format with Loro CRDT backend.
@@ -40,7 +40,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from ..model.document_manager import TreeDocumentManager
-from ..model.lexical_loro import LoroTreeModel
+from ..model.loro_sync import LoroTreeModel
 
 logger = logging.getLogger(__name__)
 
@@ -202,7 +202,7 @@ def _call_result_to_json(outcome: Any) -> Any:
 
 
 # Create MCP server instance
-mcp = MCPServerWithCORS("lexical-loro")
+mcp = MCPServerWithCORS("loro-sync")
 
 ###############################################################################
 # Document Manager Initialization
@@ -745,7 +745,7 @@ def _loro_tree_to_lexical_json(model: LoroTreeModel) -> Dict[str, Any]:
 
 @click.group()
 def server():
-    """Manages Lexical Loro MCP Server."""
+    """Manages Loro Sync MCP Server."""
     pass
 
 @server.command("start")
@@ -798,7 +798,7 @@ def start_command(
     documents_path: str,
     log_level: str,
 ):
-    """Start the Lexical Loro MCP server with a transport."""
+    """Start the Loro Sync MCP server with a transport."""
     
     # Configure logging
     logging.basicConfig(
@@ -820,7 +820,7 @@ def start_command(
     )
     logger.debug("MCP server CLI: Document manager initialized")
     
-    logger.info(f"Starting Lexical Loro MCP Server with transport: {transport}")
+    logger.info(f"Starting Loro Sync MCP Server with transport: {transport}")
     logger.info(f"WebSocket base URL: {websocket_url}")
     logger.info(f"Documents path: {documents_path}")
     

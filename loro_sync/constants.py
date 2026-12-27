@@ -2,10 +2,10 @@
 # Distributed under the terms of the MIT License.
 
 """
-Shared constants for Lexical-Loro integration
+Shared constants for Loro Sync integration
 
 This module defines constants that are shared across different components
-of the Lexical-Loro system to ensure consistency.
+of the Loro Sync system to ensure consistency.
 """
 
 # Tree name used for Loro CRDT tree container

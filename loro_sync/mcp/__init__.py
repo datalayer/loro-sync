@@ -2,7 +2,7 @@
 # Distributed under the terms of the MIT License.
 
 """
-MCP (Model Context Protocol) module for Lexical-Loro integration
+MCP (Model Context Protocol) module for Loro Sync integration
 
 This module contains the MCP server implementation for document management.
 """

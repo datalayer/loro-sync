@@ -10,7 +10,7 @@ import asyncio
 import aiohttp
 import time
 import threading
-from lexical_loro.mcp import server
+from loro_sync.mcp import server
 import logging
 
 # Set up detailed logging

@@ -16,7 +16,7 @@ project_root = Path(__file__).parent
 sys.path.insert(0, str(project_root))
 
 from loro import LoroDoc
-from lexical_loro.constants import DEFAULT_TREE_NAME
+from loro_sync.constants import DEFAULT_TREE_NAME
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)

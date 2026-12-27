@@ -10,8 +10,8 @@ import logging
 # Enable logging to see what's happening during initialization
 logging.basicConfig(level=logging.DEBUG, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 
-from lexical_loro.websocket.server import get_doc, clear_docs
-from lexical_loro.model.lexical_converter import loro_tree_to_lexical_json
+from loro_sync.websocket.server import get_doc, clear_docs
+from loro_sync.model.lexical_converter import loro_tree_to_lexical_json
 
 def test_operations():
     """Test operations that create tree content."""

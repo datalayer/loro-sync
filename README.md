@@ -12,7 +12,7 @@ This package provides three main components for building collaborative text edit
 
 1. **`LoroCollaborativePlugin.tsx`** - A Lexical plugin that integrates Loro CRDT for real-time collaborative editing
 2. **`LexicalModel` Python Library** - A standalone document model for Lexical content with CRDT capabilities
-3. **`lexical-loro` WebSocket Server** - A Python server using [loro-py](https://github.com/loro-dev/loro-py) for real-time collaboration
+3. **`loro-sync` WebSocket Server** - A Python server using [loro-py](https://github.com/loro-dev/loro-py) for real-time collaboration
 
 ## Quick Start
 
@@ -38,7 +38,7 @@ function MyEditor() {
 ### Using the LexicalModel Library
 
 ```python
-from lexical_loro import LexicalModel
+from loro_sync import LexicalModel
 
 # Create a new document
 model = LexicalModel.create_document("my-document")
@@ -70,7 +70,7 @@ loaded_model = LexicalModel.load_from_file("document.json")
 pip install -e .
 
 # Start the server
-lexical-loro-server --port 8081
+loro-sync-server --port 8081
 ```
 
 ## Examples
@@ -81,10 +81,10 @@ For complete working examples, see the `src/examples/` directory which contains:
 - Connection status indicators
 - Rich text formatting examples
 
-**DISCLAIMER** Collaborative Cursors still need fixes, see [this issue](https://github.com/datalayer/lexical-loro/issues/1).
+**DISCLAIMER** Collaborative Cursors still need fixes, see [this issue](https://github.com/datalayer/loro-sync/issues/1).
 
 <div align="center" style="text-align: center">
-  <img alt="" src="https://assets.datalayer.tech/lexical-loro.gif" />
+  <img alt="" src="https://assets.datalayer.tech/loro-sync.gif" />
 </div>
 
 ## Core Features
@@ -184,7 +184,7 @@ function CollaborativeEditor() {
 Use the LexicalModel library independently for document management:
 
 ```python
-from lexical_loro import LexicalModel
+from loro_sync import LexicalModel
 
 # Create a new document
 model = LexicalModel.create_document("my-document")
@@ -234,20 +234,20 @@ Start the WebSocket server:
 
 ```bash
 # Default port (8081)
-lexical-loro-server
+loro-sync-server
 
 # Custom port
-lexical-loro-server --port 8082
+loro-sync-server --port 8082
 
 # With debug logging
-lexical-loro-server --port 8081 --log-level DEBUG
+loro-sync-server --port 8081 --log-level DEBUG
 ```
 
 ### 4. Programmatic Server Usage
 
 ```python
 import asyncio
-from lexical_loro import LoroWebSocketServer
+from loro_sync import LoroWebSocketServer
 
 async def main():
     server = LoroWebSocketServer(port=8081)

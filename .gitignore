@@ -29,7 +29,7 @@ htmlcov
 dist
 
 __pycache__
-lexical_loro/__version__.py
+loro_sync/__version__.py
 
 # Editor directories and files
 .vscode/*

@@ -9,7 +9,7 @@ This example demonstrates how to use LexicalModel for in-memory document creatio
 and manipulation without any file persistence.
 """
 
-from lexical_loro.model.lexical_loro import LexicalModel
+from loro_sync.model.loro_sync import LexicalModel
 
 def main():
     print("🚀 LexicalModel Memory-only Example")

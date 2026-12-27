@@ -15,9 +15,9 @@ import json
 import pytest
 from starlette.testclient import TestClient
 
-from lexical_loro.model.document_manager import TreeDocumentManager
+from loro_sync.model.document_manager import TreeDocumentManager
 
-server = importlib.import_module("lexical_loro.mcp.server")
+server = importlib.import_module("loro_sync.mcp.server")
 
 
 @pytest.fixture

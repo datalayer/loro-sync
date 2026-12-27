@@ -3,7 +3,7 @@ requires = ["hatchling", "hatch-nodejs-version"]
 build-backend = "hatchling.build"
 
 [project]
-name = "lexical-loro"
+name = "loro-sync"
 readme = "README.md"
 license = { text = "MIT" }
 classifiers = [
@@ -47,27 +47,27 @@ test = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/datalayer/lexical-loro"
-Documentation = "https://github.com/datalayer/lexical-loro#readme"
-Repository = "https://github.com/datalayer/lexical-loro.git"
-Issues = "https://github.com/datalayer/lexical-loro/issues"
+Homepage = "https://github.com/datalayer/loro-sync"
+Documentation = "https://github.com/datalayer/loro-sync#readme"
+Repository = "https://github.com/datalayer/loro-sync.git"
+Issues = "https://github.com/datalayer/loro-sync/issues"
 
 [project.scripts]
-lexical-loro-ws-server = "lexical_loro.cli:main"
-lexical-loro-mcp-server = "lexical_loro.mcp.server:server"
+loro-sync-ws-server = "loro_sync.cli:main"
+loro-sync-mcp-server = "loro_sync.mcp.server:server"
 
 [tool.hatch.version]
 source = "nodejs"
 
 [tool.hatch.build.hooks.version]
-path = "lexical_loro/__version__.py"
+path = "loro_sync/__version__.py"
 
 [tool.hatch.build.targets.wheel]
-packages = ["lexical_loro"]
+packages = ["loro_sync"]
 
 [tool.hatch.build.targets.sdist]
 include = [
-    "lexical_loro/",
+    "loro_sync/",
     "README.md",
     "LICENSE",
 ]
@@ -76,13 +76,13 @@ include = [
 minversion = "7.0"
 addopts = "-ra -q"
 testpaths = [
-    "lexical_loro/tests",
+    "loro_sync/tests",
 ]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 
 [tool.coverage.run]
-source = ["lexical_loro"]
+source = ["loro_sync"]
 omit = [
     "tests/*",
     "venv/*",

@@ -47,7 +47,7 @@ from pathlib import Path
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from .lexical_loro import LoroTreeModel, TreeEventType
+from .loro_sync import LoroTreeModel, TreeEventType
 from ..constants import DEFAULT_TREE_NAME
 
 logger = logging.getLogger(__name__)

@@ -37,7 +37,7 @@ class LoroModel:
                 "version": 1
             },
             "lastSaved": int(time.time() * 1000),
-            "source": "Lexical Loro",
+            "source": "Loro Sync",
             "version": "0.34.0"
         }
         
@@ -211,7 +211,7 @@ def showcase_basic_usage():
     
     # Add introduction
     model.add_block({
-        "text": "This guide demonstrates how to use the Lexical-Loro integration for collaborative text editing.",
+        "text": "This guide demonstrates how to use the Loro Sync integration for collaborative text editing.",
         "detail": 0,
         "format": 0,
         "mode": "normal",

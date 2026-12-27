@@ -2,7 +2,7 @@
 # Distributed under the terms of the MIT License.
 
 """
-Command line interface for the Lexical Loro server
+Command line interface for the Loro Sync server
 CLI for pure WebSocket relay server
 """
 
@@ -21,7 +21,7 @@ from .websocket.server import LoroWebSocketServer
 @click.option("--autosave-interval", "-a", default=60, help="Auto-save interval in seconds (default: 60)")
 def main(port: int, host: str, log_level: str, autosave_interval: int):
     """
-    Start the Lexical Loro WebSocket relay server for real-time collaboration.
+    Start the Loro Sync WebSocket relay server for real-time collaboration.
     
     This server is now a pure WebSocket relay that delegates all 
     document and ephemeral operations to LexicalModel. The server only handles:
@@ -49,7 +49,7 @@ def main(port: int, host: str, log_level: str, autosave_interval: int):
         autosave_interval_sec=autosave_interval
     )
     
-    click.echo(f"Starting Lexical Loro relay server on {host}:{port}")
+    click.echo(f"Starting Loro Sync relay server on {host}:{port}")
     click.echo(f"Log level: {log_level}")
     click.echo(f"Auto-save interval: {autosave_interval} seconds")
     click.echo("Pure WebSocket relay - all operations delegated to LexicalModel")

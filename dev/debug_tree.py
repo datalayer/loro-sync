@@ -11,7 +11,7 @@ from pathlib import Path
 project_root = Path(__file__).parent
 sys.path.insert(0, str(project_root))
 
-from lexical_loro.websocket.server import get_doc, clear_docs
+from loro_sync.websocket.server import get_doc, clear_docs
 
 def debug_tree_structure():
     print("🔍 Debug: Investigating Loro tree container structure")

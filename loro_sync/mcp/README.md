@@ -1,4 +1,4 @@
-# Lexical Loro MCP Server
+# Loro Sync MCP Server
 
 An [MCP](https://modelcontextprotocol.io) server that reads and writes Lexical
 documents through their Loro collaboration rooms. Every tool takes a `doc_id`,
@@ -13,11 +13,11 @@ and stdio transports.
 
 ```bash
 # Streamable HTTP, beside a relay on ws://localhost:3002
-python -m lexical_loro.mcp start --transport streamable-http --port 3001 \
+python -m loro_sync.mcp start --transport streamable-http --port 3001 \
     --websocket-url ws://localhost:3002 --documents-path ./documents
 
 # stdio, for a client that spawns the server
-python -m lexical_loro.mcp start --transport stdio --websocket-url ws://localhost:3002
+python -m loro_sync.mcp start --transport stdio --websocket-url ws://localhost:3002
 ```
 
 The Streamable HTTP endpoint is `/mcp`. Two plain HTTP routes serve a client

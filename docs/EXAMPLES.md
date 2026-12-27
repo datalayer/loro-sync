@@ -9,7 +9,7 @@ The `LoroModel` class implements two-way binding between Lexical data structures
 ## Basic Setup
 
 ```python
-from lexical_loro.model.lexical_model import LoroModel
+from loro_sync.model.lexical_model import LoroModel
 
 # Create a new model instance
 model = LoroModel()
@@ -181,7 +181,7 @@ def create_blog_post():
     model = LoroModel()
     
     # Blog structure
-    model.add_block({"text": "Getting Started with Lexical-Loro"}, "heading1")
+    model.add_block({"text": "Getting Started with Loro Sync"}, "heading1")
     model.add_block({"text": "Introduction to collaborative editing..."}, "paragraph")
     
     model.add_block({"text": "Key Features"}, "heading2")
@@ -189,7 +189,7 @@ def create_blog_post():
     model.add_block({"text": "• Rich text support"}, "paragraph")
     
     model.add_block({"text": "Conclusion"}, "heading2")
-    model.add_block({"text": "Lexical-Loro provides..."}, "paragraph")
+    model.add_block({"text": "Loro Sync provides..."}, "paragraph")
     
     return model
 ```

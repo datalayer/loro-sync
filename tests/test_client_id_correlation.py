@@ -11,10 +11,10 @@ import logging
 import sys
 import os
 
-# Add the lexical_loro package to the Python path
+# Add the loro_sync package to the Python path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
 
-from lexical_loro.websocket.server import LoroWebSocketServer, logger
+from loro_sync.websocket.server import LoroWebSocketServer, logger
 
 def setup_logging():
     """Configure logging to show both INFO and DEBUG messages for testing"""

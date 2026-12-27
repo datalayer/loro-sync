@@ -18,7 +18,7 @@ import sys
 project_root = Path(__file__).parent
 sys.path.insert(0, str(project_root))
 
-from lexical_loro.websocket.server import (
+from loro_sync.websocket.server import (
     LoroWebSocketServer, 
     default_load_model, 
     default_save_model,

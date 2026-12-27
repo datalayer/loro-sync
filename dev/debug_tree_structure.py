@@ -10,7 +10,7 @@ import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
 
-from lexical_loro.websocket.server import get_doc, loro_tree_to_lexical_json
+from loro_sync.websocket.server import get_doc, loro_tree_to_lexical_json
 import json
 
 def debug_tree_structure():

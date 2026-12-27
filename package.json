@@ -1,6 +1,6 @@
 {
-  "name": "@datalayer/lexical-loro",
-  "version": "1.0.8",
+  "name": "@datalayer/loro-sync",
+  "version": "1.0.9",
   "main": "lib/index.js",
   "files": [
     "lib/**/*.{css,d.ts,eot,gif,html,jpg,js,js.map,json,png,svg,woff2,ttf}",
@@ -14,7 +14,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/datalayer/lexical-loro.git"
+    "url": "https://github.com/datalayer/loro-sync.git"
   },
   "sideEffects": [
     "style/*.css",
@@ -50,13 +50,13 @@
     "example:vite": "vite",
     "lint": "eslint .",
     "server": "tsx dev/node-server.ts",
-    "server:py": "lexical-loro-server",
-    "server:py:dev": "python3 -m lexical_loro.cli",
-    "server:py:ws": "fkill -s :3002 || true && python3 -m lexical_loro.cli --host localhost --port 3002 --autosave-interval 5",
-    "server:py:mcp": "python3 -m lexical_loro.mcp start --transport streamable-http --host 0.0.0.0 --port 3001 --websocket-url ws://localhost:3002 --documents-path ./documents --log-level DEBUG",
+    "server:py": "loro-sync-server",
+    "server:py:dev": "python3 -m loro_sync.cli",
+    "server:py:ws": "fkill -s :3002 || true && python3 -m loro_sync.cli --host localhost --port 3002 --autosave-interval 5",
+    "server:py:mcp": "python3 -m loro_sync.mcp start --transport streamable-http --host 0.0.0.0 --port 3001 --websocket-url ws://localhost:3002 --documents-path ./documents --log-level DEBUG",
     "test:js": "vitest run",
     "test:py": "python3 -m pytest tests/ -v",
-    "test:py:coverage": "python3 -m pytest tests/ --cov=lexical_loro --cov-report=html --cov-report=term",
+    "test:py:coverage": "python3 -m pytest tests/ --cov=loro_sync --cov-report=html --cov-report=term",
     "test:py:watch": "python3 -m pytest tests/ -v --tb=short -f",
     "type-check": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.example.json"
   },

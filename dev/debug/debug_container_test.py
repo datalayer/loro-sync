@@ -9,7 +9,7 @@ Debug test to identify container naming issue
 
 import json
 import loro
-from lexical_loro.model.lexical_loro import LexicalModel
+from loro_sync.model.loro_sync import LexicalModel
 
 def test_container_issue():
     print("=== Testing Container Issue ===\n")

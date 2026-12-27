@@ -27,7 +27,7 @@ interface LoroCollaborativePluginProps {
 ### LoroWebSocketServer Class
 
 ```python
-from lexical_loro import LoroWebSocketServer
+from loro_sync import LoroWebSocketServer
 
 # Create server instance
 server = LoroWebSocketServer(
@@ -57,7 +57,7 @@ The server handles these WebSocket message types:
 ### Core Methods
 
 ```python
-from lexical_loro import LexicalModel
+from loro_sync import LexicalModel
 
 # Document creation
 model = LexicalModel.create_document("doc-id")
@@ -114,13 +114,13 @@ block_detail = {
 
 ```python
 # Via command line
-lexical-loro-server --port 8081 --host localhost --log-level DEBUG
+loro-sync-server --port 8081 --host localhost --log-level DEBUG
 
 # Via environment variables
-export LEXICAL_LORO_PORT=8081
-export LEXICAL_LORO_HOST=localhost
-export LEXICAL_LORO_LOG_LEVEL=DEBUG
-lexical-loro-server
+export LORO_SYNC_PORT=8081
+export LORO_SYNC_HOST=localhost
+export LORO_SYNC_LOG_LEVEL=DEBUG
+loro-sync-server
 
 # Programmatically
 server = LoroWebSocketServer(port=8081, host="localhost")

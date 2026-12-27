@@ -14,14 +14,14 @@ The LexicalModel library provides a powerful, standalone way to work with Lexica
 ## Installation
 
 ```bash
-pip install lexical-loro
+pip install loro-sync
 ```
 
 Or install from source:
 
 ```bash
-git clone https://github.com/datalayer/lexical-loro.git
-cd lexical-loro
+git clone https://github.com/datalayer/loro-sync.git
+cd loro-sync
 pip install -e .
 ```
 
@@ -30,7 +30,7 @@ pip install -e .
 ### Basic Usage
 
 ```python
-from lexical_loro.model.lexical_model import LexicalModel
+from loro_sync.model.lexical_model import LexicalModel
 
 # Create a new document
 model = LexicalModel.create_document("my-doc")
@@ -51,7 +51,7 @@ print(json_data)
 ### File-based Persistence
 
 ```python
-from lexical_loro.model.lexical_model import LexicalModel
+from loro_sync.model.lexical_model import LexicalModel
 
 # Create and populate a document
 model = LexicalModel.create_document("my-doc")
@@ -106,7 +106,7 @@ LexicalModel works with Lexical's JSON format:
     ]
   },
   "lastSaved": 1693123456789,
-  "source": "Lexical Loro",
+  "source": "Loro Sync",
   "version": "0.34.0"
 }
 ```
@@ -192,7 +192,7 @@ Loads a LexicalModel from a JSON file.
 ### Example 1: Memory-only Document Creation
 
 ```python
-from lexical_loro.model.lexical_model import LexicalModel
+from loro_sync.model.lexical_model import LexicalModel
 
 def create_sample_document():
     # Create a new document
@@ -242,7 +242,7 @@ print(f"Total text length: {summary['total_text_length']}")
 ### Example 2: File-based Document Workflow
 
 ```python
-from lexical_loro.model.lexical_model import LexicalModel
+from loro_sync.model.lexical_model import LexicalModel
 import os
 
 def document_workflow():
@@ -301,7 +301,7 @@ document_workflow()
 ### Example 3: Real-time Collaboration Simulation
 
 ```python
-from lexical_loro.model.lexical_model import LexicalModel
+from loro_sync.model.lexical_model import LexicalModel
 import json
 
 def collaboration_simulation():
@@ -349,7 +349,7 @@ collaboration_simulation()
 ### Example 4: Document Templates and Batch Operations
 
 ```python
-from lexical_loro.model.lexical_model import LexicalModel
+from loro_sync.model.lexical_model import LexicalModel
 
 def create_meeting_notes_template():
     """Create a meeting notes template"""
@@ -498,7 +498,7 @@ The LexicalModel can be easily integrated with web frameworks:
 ```python
 # Flask example
 from flask import Flask, request, jsonify
-from lexical_loro.model.lexical_model import LexicalModel
+from loro_sync.model.lexical_model import LexicalModel
 
 app = Flask(__name__)
 models = {}

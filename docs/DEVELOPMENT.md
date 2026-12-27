@@ -26,10 +26,10 @@ npm install lexical @lexical/react @lexical/selection loro-crdt
 pip install -e ".[dev]"
 
 # Run tests
-pytest lexical_loro/tests/ -v
+pytest loro_sync/tests/ -v
 
 # Start server in development mode  
-python3 -m lexical_loro.cli --port 8081 --log-level DEBUG
+python3 -m loro_sync.cli --port 8081 --log-level DEBUG
 ```
 
 **Key Development Areas:**
@@ -43,10 +43,10 @@ python3 -m lexical_loro.cli --port 8081 --log-level DEBUG
 
 ```bash
 # Work on the standalone library
-cd lexical_loro/model/
+cd loro_sync/model/
 
 # Test specific functionality
-python -m pytest ../tests/test_lexical_loro.py -v
+python -m pytest ../tests/test_loro_sync.py -v
 ```
 
 **Key Development Areas:**
@@ -118,8 +118,8 @@ We welcome contributions to both the Lexical plugin and Python server:
 2. **Create a feature branch**: `git checkout -b feature/my-feature`  
 3. **Focus changes on core components:**
    - `src/LoroCollaborativePlugin.tsx` for plugin improvements
-   - `lexical_loro/` for server enhancements
-   - `lexical_loro/model/` for standalone library features
+   - `loro_sync/` for server enhancements
+   - `loro_sync/model/` for standalone library features
 4. **Add tests for new functionality**
 5. **Update documentation as needed**
 6. **Submit a pull request**
@@ -164,8 +164,8 @@ We welcome contributions to both the Lexical plugin and Python server:
 **Initial Setup:**
 ```bash
 # Clone the repository
-git clone https://github.com/datalayer/lexical-loro.git
-cd lexical-loro
+git clone https://github.com/datalayer/loro-sync.git
+cd loro-sync
 
 # Install Node.js dependencies
 npm install
@@ -192,8 +192,8 @@ npm run test:py
 **Server-Side Debugging:**
 ```bash
 # Enable debug logging
-export LEXICAL_LORO_LOG_LEVEL=DEBUG
-lexical-loro-server
+export LORO_SYNC_LOG_LEVEL=DEBUG
+loro-sync-server
 
 # Use Python debugger
 import pdb; pdb.set_trace()
