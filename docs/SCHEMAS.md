@@ -5,7 +5,9 @@ TypeScript and in Python. The Python package has a model for each
 (`DocumentModel`, `DeckModel`, `SpreadsheetModel`, and `nbmodel`'s
 `NotebookModel`): see [Python](PYTHON.md#models).
 
-Every room: root `LoroMap` `meta` = `{kind, schema: 1}`.
+Every room: root `LoroMap` `meta` = `{kind, schema: 1}`. A server may add
+`join`, a counter it writes to join the heads of a room that many peers edit
+at once (see [Protocol](PROTOCOL.md#kind-and-meta)); it is not content.
 
 ## `document`
 

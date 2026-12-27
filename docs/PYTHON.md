@@ -122,6 +122,10 @@ async with RoomClient("ws://localhost:3002", "notebook", "nb-1", token=token) as
 `RoomClient(base_url, kind, room_id, ...)` keeps `client.doc` in step with
 the room: it sends every local commit, imports what the room sends, and
 after a lost connection reconnects and exchanges only what each side lacks.
+Updates that arrive together are imported in one pass. An observer of the
+document sees a lone update as an import with the origin `loro-sync:remote`
+and a burst as one event with Loro's origin `checkout`: test for
+`protocol.REMOTE_ORIGINS`, or for an event that is not local.
 `connect()` (or `async with`) waits for the first sync and raises
 `RoomRefused`, `KindMismatchError` or `TimeoutError`; `close()` withdraws
 the presence and disconnects.

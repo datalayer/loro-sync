@@ -97,7 +97,7 @@ async def test_a_notebook_shared_by_an_agent_and_a_watcher(served):
         await until(lambda: len(seen) == 1 and seen[0]["execution_count"] == 1)
         assert seen.as_dict() == notebook.as_dict()
         assert seen[0]["outputs"] == [{"output_type": "stream", "name": "stdout", "text": "hi\n"}]
-        assert changes and all(change == (False, "loro-sync:remote") for change in changes)
+        assert changes and all(not local and origin in protocol.REMOTE_ORIGINS for local, origin in changes)
         subscription.unsubscribe()
 
 

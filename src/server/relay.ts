@@ -7,13 +7,17 @@
  * A relay for development and tests (Node): rooms of any kind, kept in
  * memory, speaking the binary protocol. The production server is the Python
  * package; this one follows the same contract so a client cannot tell.
+ *
+ * Like it, the relay imports the updates that arrive in one turn of the event
+ * loop in one pass, and joins the heads of a room that many peers edit at
+ * once (`joinHeads`).
  */
 
 import http from 'node:http';
 import type { IncomingMessage } from 'node:http';
 import { EphemeralStore, LoroDoc, VersionVector } from 'loro-crdt';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { type Kind, isKind, readMeta, writeMeta } from '../core/kinds';
+import { JOIN_ORIGIN, META_CONTAINER, META_JOIN, type Kind, isKind, readMeta, writeMeta } from '../core/kinds';
 import { initNotebook } from '@datalayer/nbmodel';
 import {
   CloseCode,
@@ -67,31 +71,56 @@ export type RelayOptions = {
   presenceTimeoutMs?: number;
   /** How often each connection is checked, ms. Default 30 000. */
   pingIntervalMs?: number;
+  /**
+   * A room whose history has more concurrent heads than this is joined by a
+   * change of the relay's (`meta.join`), so that updates stay small however
+   * many peers edit at once. 0 never joins. Default 8.
+   */
+  joinHeads?: number;
 };
 
 type Connection = { readOnly: boolean; presenceKeys: Set<string>; alive: boolean };
 
+/** An UPDATE frame received and not imported yet. */
+type Incoming = { socket: WebSocket; frame: Uint8Array; payload: Uint8Array };
+
+const JOIN_HEADS = 8;
+
 export class RelayRoom {
   readonly kind: Kind;
   readonly id: string;
-  readonly doc: LoroDoc;
   readonly presence: EphemeralStore;
   readonly connections = new Map<WebSocket, Connection>();
+  /** Called when an update says the room is of another kind: the relay drops the room. */
+  onKindMismatch: (() => void) | null = null;
+  private readonly _doc: LoroDoc;
+  private readonly joinHeads: number;
   /** The snapshot sent to a client that has nothing, kept until the document changes. */
   private snapshot: Uint8Array | null = null;
+  /** Updates received in this turn of the event loop: imported together. */
+  private incoming: Incoming[] = [];
+  private drainScheduled = false;
+  private kindConfirmed = false;
 
   constructor(kind: Kind, id: string, options: RelayOptions) {
     this.kind = kind;
     this.id = id;
-    this.doc = new LoroDoc();
+    this.joinHeads = options.joinHeads ?? JOIN_HEADS;
+    const doc = new LoroDoc();
+    this._doc = doc;
     if (kind === 'document' || kind === 'notebook') {
-      writeMeta(this.doc, kind);
+      writeMeta(doc, kind);
     }
     if (kind === 'notebook') {
-      initNotebook(this.doc);
+      initNotebook(doc);
     }
-    options.seed?.(this.doc, kind, id);
-    this.doc.commit();
+    options.seed?.(doc, kind, id);
+    doc.commit();
+    // What the relay itself commits (the join of the heads) goes to everyone.
+    doc.subscribeLocalUpdates((bytes) => {
+      this.snapshot = null;
+      this.broadcast(encodeFrame(MessageType.UPDATE, bytes), null);
+    });
     this.presence = new EphemeralStore(options.presenceTimeoutMs ?? 30_000);
     // What the relay itself changes in presence (a peer that left) goes to everyone.
     this.presence.subscribeLocalUpdates((bytes) => {
@@ -99,16 +128,121 @@ export class RelayRoom {
     });
   }
 
+  /** The room's document, with every update received so far. */
+  get doc(): LoroDoc {
+    if (this.incoming.length > 0) {
+      this.drain();
+    }
+    return this._doc;
+  }
+
   snapshotBytes(): Uint8Array {
+    // With what was received: that drops a snapshot kept from before.
+    const doc = this.doc;
     if (!this.snapshot) {
-      this.snapshot = this.doc.export({ mode: 'snapshot' });
+      this.snapshot = doc.export({ mode: 'snapshot' });
     }
     return this.snapshot;
   }
 
-  import(update: Uint8Array): void {
-    this.doc.import(update);
+  /** Queue an UPDATE frame: imported with the others of this turn of the event loop. */
+  receiveUpdate(socket: WebSocket, frame: Uint8Array, payload: Uint8Array): void {
+    this.incoming.push({ socket, frame, payload });
+    if (!this.confirmed()) {
+      // Its kind is checked before anything else is taken.
+      this.drain();
+    } else if (!this.drainScheduled) {
+      this.drainScheduled = true;
+      setImmediate(() => {
+        this.drainScheduled = false;
+        this.drain();
+      });
+    }
+  }
+
+  /** Import the queued updates in one pass and relay their frames, as they came. */
+  private drain(): void {
+    const incoming = this.incoming;
+    if (incoming.length === 0) {
+      return;
+    }
+    this.incoming = [];
+    if (this.destroyed) {
+      return;
+    }
+    let accepted = incoming;
+    if (incoming.length > 1 && this.confirmed()) {
+      try {
+        this._doc.importBatch(incoming.map((item) => item.payload));
+        // What the merge of a burst needed is not kept until the next one.
+        this._doc.freeDiffCalculator();
+      } catch {
+        // One of them does not import: one by one says which. Those the
+        // batch took are imported again, which changes nothing.
+        accepted = this.importEach(incoming);
+      }
+    } else {
+      accepted = this.importEach(incoming);
+    }
+    if (accepted.length === 0) {
+      return;
+    }
     this.snapshot = null;
+    for (const item of accepted) {
+      this.broadcast(item.frame, item.socket);
+    }
+    this.join();
+  }
+
+  private importEach(incoming: Incoming[]): Incoming[] {
+    const accepted: Incoming[] = [];
+    for (const item of incoming) {
+      try {
+        this._doc.import(item.payload);
+      } catch (error) {
+        item.socket.send(encodeError({ code: 'invalid', message: `Unreadable update: ${messageOf(error)}` }));
+        continue;
+      }
+      // A room its clients seed says its kind with the first update: it must be the room's.
+      const meta = this.kindConfirmed ? null : readMeta(this._doc);
+      if (meta && meta.kind !== this.kind) {
+        item.socket.send(
+          encodeError({
+            code: 'kind_mismatch',
+            message: `Room ${this.id} is a ${this.kind}, not a ${meta.kind}.`,
+          }),
+        );
+        // The update is already in the document: the room is dropped, nothing of it is relayed.
+        this.onKindMismatch?.();
+        return [];
+      }
+      accepted.push(item);
+    }
+    return accepted;
+  }
+
+  private confirmed(): boolean {
+    if (!this.kindConfirmed) {
+      this.kindConfirmed = readMeta(this._doc)?.kind === this.kind;
+    }
+    return this.kindConfirmed;
+  }
+
+  /**
+   * Write the change that follows every head, when there are too many. A
+   * peer's next edit names the heads it knows as its predecessors: with N
+   * peers editing at once that is N of them in every update. After this
+   * change it is one.
+   */
+  private join(): void {
+    if (!this.joinHeads || !this.confirmed() || this._doc.oplogFrontiers().length <= this.joinHeads) {
+      return;
+    }
+    const meta = this._doc.getMap(META_CONTAINER);
+    const count = meta.get(META_JOIN);
+    // A new value each time: writing the same one again makes no change.
+    meta.set(META_JOIN, typeof count === 'number' ? count + 1 : 1);
+    this._doc.commit({ origin: JOIN_ORIGIN });
   }
 
   broadcast(frame: Uint8Array, except: WebSocket | null): void {
@@ -150,7 +284,17 @@ export class Relay {
     const key = `${kind}/${id}`;
     let room = this.rooms.get(key);
     if (!room) {
-      room = new RelayRoom(kind, id, this.options);
+      const created = new RelayRoom(kind, id, this.options);
+      created.onKindMismatch = () => {
+        for (const other of created.connections.keys()) {
+          other.close(CloseCode.REFUSED, 'kind mismatch');
+        }
+        if (this.rooms.get(key) === created) {
+          this.rooms.delete(key);
+        }
+        created.destroy();
+      };
+      room = created;
       this.rooms.set(key, room);
     }
     return room;
@@ -288,31 +432,8 @@ export class Relay {
           socket.send(encodeError({ code: 'read_only', message: 'This connection may not edit the room.' }));
           break;
         }
-        try {
-          room.import(payload);
-        } catch (error) {
-          socket.send(encodeError({ code: 'invalid', message: `Unreadable update: ${messageOf(error)}` }));
-          break;
-        }
-        // A room its clients seed says its kind with the first update: it must be the room's.
-        const meta = readMeta(room.doc);
-        if (meta && meta.kind !== room.kind) {
-          socket.send(
-            encodeError({
-              code: 'kind_mismatch',
-              message: `Room ${room.id} is a ${room.kind}, not a ${meta.kind}.`,
-            }),
-          );
-          // The update is already in the document: the room is dropped.
-          for (const other of room.connections.keys()) {
-            other.close(CloseCode.REFUSED, 'kind mismatch');
-          }
-          this.rooms.delete(`${room.kind}/${room.id}`);
-          room.destroy();
-          break;
-        }
-        // The frame as it came: no decoding, no encoding.
-        room.broadcast(bytes, socket);
+        // Relayed as it came, once imported: no decoding, no encoding.
+        room.receiveUpdate(socket, bytes, payload);
         break;
       }
       case MessageType.PRESENCE: {

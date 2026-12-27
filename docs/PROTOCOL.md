@@ -80,6 +80,23 @@ writes it for the kinds it seeds (`document`, `notebook`). A `deck` or a
 seeds it and writes `meta`. An update whose `meta.kind` disagrees with the
 room's is answered with `ERROR kind_mismatch` and close `4003`.
 
+A server may add one key to `meta`: `join`, a counter. It writes it (commit
+origin `sync-join`) when the room's history has more than a few concurrent
+heads (8 by default: `join_heads` in Python, `joinHeads` in the Node relay),
+which happens when many peers edit at once. The change follows every head,
+so the next edit of each peer names one predecessor and not one per peer:
+updates keep the size of the edit however many peers there are. It reaches
+the clients as an ordinary `UPDATE` and says nothing about the content.
+
+## Many updates at once
+
+The frames do not change with load; what a receiver does with them does.
+The server imports the `UPDATE` frames that arrive in one turn of its event
+loop in one pass over the document, then relays each frame as it came, to
+every other synced connection, once. A client does the same with the frames
+its socket gives together. A burst of N updates costs one import, not N: an
+import against many concurrent heads is the expensive operation in Loro.
+
 ## Presence
 
 One `EphemeralStore` per room. The key is the peer id as a decimal string,

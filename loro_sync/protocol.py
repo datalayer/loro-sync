@@ -16,7 +16,7 @@ import json
 from typing import Optional, Tuple
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from loro import LoroDoc
+from loro import Frontiers, LoroDoc
 
 # Message types (byte 0 of a frame).
 SYNC_REQUEST = 0x01  # client -> server: the client's version vector, empty when it has nothing
@@ -89,6 +89,10 @@ META_MAP = "meta"
 META_KIND = "kind"
 META_SCHEMA = "schema"
 SCHEMA_VERSION = 1
+# A room server may add `join`, a counter: it writes it to give a history with
+# many concurrent heads a single one (see `RoomServer(join_heads=...)`). It
+# says nothing about the content.
+META_JOIN = "join"
 
 # Presence states expire when their peer stays silent this long.
 PRESENCE_TIMEOUT_MS = 30_000
@@ -96,6 +100,14 @@ PRESENCE_TIMEOUT_MS = 30_000
 # Origin given to what is imported from the network, so an observer can tell
 # it from a local commit.
 REMOTE_ORIGIN = "loro-sync:remote"
+# Several updates imported in one pass are reported by Loro as a checkout,
+# with this origin of its own.
+BATCH_ORIGIN = "checkout"
+# The origins of what came from the network.
+REMOTE_ORIGINS = frozenset({REMOTE_ORIGIN, BATCH_ORIGIN})
+# Origin of the server's commit that joins the heads of a room. Undo managers
+# exclude the `sync-` prefix.
+JOIN_ORIGIN = "sync-join"
 
 # An empty version vector encodes to this single byte.
 _EMPTY_VERSION = b"\x00"
@@ -162,6 +174,18 @@ def decode_welcome(payload: bytes) -> Tuple[str, str]:
 def is_empty_version(payload: bytes) -> bool:
     """Whether a SYNC_REQUEST payload says the client has nothing."""
     return len(payload) == 0 or payload == _EMPTY_VERSION
+
+
+def frontier_heads(frontiers: Frontiers) -> int:
+    """How many heads a history has: the changes nothing follows yet."""
+    # Frontiers encode as a list of ids, its length first (LEB128).
+    count = shift = 0
+    for byte in frontiers.encode():
+        count |= (byte & 0x7F) << shift
+        if byte < 0x80:
+            return count
+        shift += 7
+    raise ProtocolError("Unreadable frontiers")
 
 
 def room_url(base: str, kind: str, room_id: str, token: Optional[str] = None) -> str:

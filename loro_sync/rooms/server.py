@@ -17,9 +17,16 @@ coroutines for that socket.
 
 What makes it fast:
 
-- `receive` is a plain function: an update is imported into the room's
-  document and the frame it came in is queued, as received, for every other
-  connection. No lock, no await, no re-encoding, nothing logged.
+- `receive` is a plain function: an update is queued, and the updates that
+  arrived in the same turn of the event loop are imported together, in one
+  pass over the document; the frame each came in is then queued, as
+  received, for every other connection. No lock, no await, no re-encoding,
+  nothing logged. The more a room is loaded, the larger its batches.
+- a room that many peers edit at once is joined: when its history has more
+  than `join_heads` concurrent heads the server writes one small change that
+  follows them all, so the next edit of every peer names one predecessor,
+  not one per peer. Without it each update grows with the number of peers
+  editing, and so does the cost of importing it.
 - every connection has its own send queue and writer task, so a slow peer
   delays nobody; one that falls too far behind is closed and catches up by
   version vector when it reconnects.
@@ -53,6 +60,9 @@ from ..protocol import (
     ERROR_INVALID,
     ERROR_KIND_MISMATCH,
     ERROR_READ_ONLY,
+    JOIN_ORIGIN,
+    META_JOIN,
+    META_MAP,
     PING,
     PONG,
     PRESENCE,
@@ -65,6 +75,7 @@ from ..protocol import (
     UPDATE,
     encode_error,
     encode_welcome,
+    frontier_heads,
     is_empty_version,
     read_kind,
 )
@@ -84,6 +95,9 @@ _PONG = bytes((PONG,))
 _READ_ONLY = encode_error(ERROR_READ_ONLY, "This connection may only view the room")
 
 _connection_ids = itertools.count(1)
+
+# More concurrent heads than this in a room's history and the server joins them.
+JOIN_HEADS = 8
 
 
 class ConnectionRefused(Exception):
@@ -262,7 +276,10 @@ class Room:
         self.kind = kind
         self.id = room_id
         self.handler = handler
-        self.doc = doc
+        self._doc = doc
+        # Update frames received and not imported yet, with their connection.
+        self._incoming: List[Tuple[Connection, bytes]] = []
+        self._drain_scheduled = False
         self.presence = EphemeralStore(server.presence_timeout_ms)
         self.connections: Dict[str, Connection] = {}
         # An always-on room is never evicted for being idle.
@@ -293,6 +310,13 @@ class Room:
     def key(self) -> RoomKey:
         return (self.kind, self.id)
 
+    @property
+    def doc(self) -> LoroDoc:
+        """The room's document, with every update received so far."""
+        if self._incoming and threading.get_ident() == self._thread:
+            self._drain()
+        return self._doc
+
     # -- document
 
     def version(self) -> bytes:
@@ -305,9 +329,10 @@ class Room:
         return self._snapshot()[1:]
 
     def _snapshot(self) -> bytes:
+        doc = self.doc  # with what was received: that drops a snapshot kept from before
         frame = self._snapshot_frame
         if frame is None:
-            frame = self._snapshot_frame = _SNAPSHOT + self.doc.export(ExportMode.Snapshot())
+            frame = self._snapshot_frame = _SNAPSHOT + doc.export(ExportMode.Snapshot())
         return frame
 
     def updates_since(self, version: bytes) -> bytes:
@@ -335,6 +360,88 @@ class Room:
         for connection in self.connections.values():
             if connection is not exclude and connection.synced:
                 connection.send(frame)
+
+    # -- updates from the connections
+
+    def _receive_update(self, connection: Connection, frame: bytes) -> None:
+        """Queue an UPDATE frame: imported with the others of this turn of the loop."""
+        self._incoming.append((connection, frame))
+        if not self.kind_confirmed:
+            # Its kind is checked before anything else is taken.
+            self._drain()
+        elif not self._drain_scheduled:
+            self._drain_scheduled = True
+            self._loop.call_soon(self._drain_due)
+
+    def _drain_due(self) -> None:
+        self._drain_scheduled = False
+        self._drain()
+
+    def _drain(self) -> None:
+        """Import the queued updates in one pass and relay their frames."""
+        incoming = self._incoming
+        if not incoming:
+            return
+        self._incoming = []
+        if self.closed:
+            return
+        doc = self._doc
+        accepted = incoming
+        if len(incoming) > 1 and self.kind_confirmed:
+            try:
+                loro_call(doc.import_batch, [frame[1:] for _, frame in incoming])
+                # What the merge of a burst needed is not kept until the next one.
+                doc.free_diff_calculator()
+            except LoroError:
+                # One of them does not import: one by one says which. Those
+                # the batch took are imported again, which changes nothing.
+                accepted = self._import_each(incoming)
+        else:
+            accepted = self._import_each(incoming)
+        if not accepted:
+            return
+        self._changed()
+        connections = self.connections.values()
+        for sender, frame in accepted:
+            for connection in connections:
+                if connection is not sender and connection.synced:
+                    connection.send(frame)
+        self._join()
+
+    def _import_each(self, incoming: List[Tuple[Connection, bytes]]) -> List[Tuple[Connection, bytes]]:
+        doc = self._doc
+        accepted = []
+        for item in incoming:
+            connection, frame = item
+            try:
+                loro_call(doc.import_with, frame[1:], REMOTE_ORIGIN)
+            except LoroError as error:
+                connection.send(encode_error(ERROR_INVALID, str(error)))
+                continue
+            if not self.kind_confirmed and not self.server._confirm_kind(self, connection):
+                # The room is dropped: nothing of it is relayed.
+                return []
+            accepted.append(item)
+        return accepted
+
+    def _join(self) -> None:
+        """Write the change that follows every head, when there are too many.
+
+        A peer's next edit names the heads it knows as its predecessors: with
+        N peers editing at once that is N of them in every update. After this
+        change it is one.
+        """
+        limit = self.server.join_heads
+        if not limit or not self.kind_confirmed:
+            return
+        doc = self._doc
+        if frontier_heads(doc.oplog_frontiers) <= limit:
+            return
+        meta = doc.get_map(META_MAP)
+        count = getattr(meta.get(META_JOIN), "value", None)
+        # A new value each time: writing the same one again makes no change.
+        meta.insert(META_JOIN, count + 1 if isinstance(count, int) else 1)
+        self.commit(JOIN_ORIGIN)
 
     # -- subscriptions
 
@@ -436,6 +543,9 @@ class RoomServer:
         idle_timeout: seconds an empty room stays in memory.
         max_queued_bytes: what may wait in one connection's send queue before
             the connection is closed as too slow.
+        join_heads: a room whose history has more concurrent heads than this
+            is joined by a change of the server's (`meta.join`), so that
+            updates stay small however many peers edit at once. 0 never joins.
     """
 
     def __init__(
@@ -451,6 +561,7 @@ class RoomServer:
         idle_timeout: float = 60.0,
         presence_timeout_ms: int = PRESENCE_TIMEOUT_MS,
         max_queued_bytes: int = 64 * 1024 * 1024,
+        join_heads: int = JOIN_HEADS,
     ):
         self.store: RoomStore = store if store is not None else LocalDirectoryStore()
         self.admit = admit
@@ -462,6 +573,7 @@ class RoomServer:
         self.idle_timeout = idle_timeout
         self.presence_timeout_ms = presence_timeout_ms
         self.max_queued_bytes = max_queued_bytes
+        self.join_heads = join_heads
         self.rooms: Dict[RoomKey, Room] = {}
         self._opening: Dict[RoomKey, "asyncio.Future[Room]"] = {}
         self._tasks: Set["asyncio.Task[Any]"] = set()
@@ -583,6 +695,7 @@ class RoomServer:
         """Save a room now if it changed. Raises what the store raises."""
         handler = room.handler
         async with room._flush_lock:
+            room._drain()
             if room.dirty:
                 snapshot = room.snapshot()
                 # Cleared before the save: a change made during it marks the
@@ -635,6 +748,9 @@ class RoomServer:
         room = self.rooms.get(key)
         if room is None:
             return False
+        if save:
+            # What was received is relayed and saved before anybody is closed.
+            room._drain()
         closing = self._detach_all(room, code, reason)
         try:
             if save:
@@ -808,17 +924,7 @@ class RoomServer:
             if connection.access != ACCESS_UPDATE:
                 connection.send(_READ_ONLY)
                 return
-            try:
-                loro_call(room.doc.import_with, frame[1:], REMOTE_ORIGIN)
-            except LoroError as error:
-                connection.send(encode_error(ERROR_INVALID, str(error)))
-                return
-            if not room.kind_confirmed and not self._confirm_kind(room, connection):
-                return
-            room._changed()
-            for other in room.connections.values():
-                if other is not connection and other.synced:
-                    other.send(frame)
+            room._receive_update(connection, frame)
 
         elif message_type == PRESENCE:
             room._presence_sender = connection

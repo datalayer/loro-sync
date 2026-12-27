@@ -144,4 +144,50 @@ describe('the cost of the transport', () => {
     console.log(`presence: ${micros.toFixed(2)} µs per setLocal, ${frames} frames for 1000 moves`);
     expect(frames).toBeLessThanOrEqual(2);
   });
+
+  it('an update stays small and reaches every peer once when 24 peers type at once', async () => {
+    const peers = 24;
+    const rounds = 4;
+    const crowd = Array.from({ length: peers }, () =>
+      joinRoom({ url: server.url, kind: 'document', id: 'crowd', user, flush: 'microtask' }),
+    );
+    rooms.push(...crowd);
+    await Promise.all(crowd.map((room) => room.whenSynced()));
+    const relayRoom = server.relay.getRoom('document', 'crowd')!;
+    const perRound: number[] = [];
+    for (let round = 0; round < rounds; round++) {
+      const before = crowd.map((room) => ({ ...room.stats }));
+      // Everybody types before anybody hears of the others: one commit, one frame each.
+      crowd.forEach((room, index) => {
+        room.doc.getText('body').insert(0, String.fromCharCode(97 + ((index + round) % 26)));
+        room.doc.commit();
+      });
+      await vi.waitFor(() => {
+        const version = relayRoom.doc.oplogVersion();
+        expect(relayRoom.doc.getText('body').length).toBe(peers * (round + 1));
+        crowd.forEach((room) => expect(room.doc.oplogVersion().compare(version)).toBe(0));
+      });
+      const sent = crowd.map((room, index) => room.stats.bytesSent - before[index].bytesSent);
+      perRound.push(sent.reduce((sum, bytes) => sum + bytes, 0) / peers);
+      crowd.forEach((room, index) => {
+        expect(room.stats.updatesSent - before[index].updatesSent).toBe(1);
+        // Every other peer's edit once, and the relay's joins: a few per round. No echo.
+        const received = room.stats.updatesReceived - before[index].updatesReceived;
+        expect(received).toBeGreaterThanOrEqual(peers - 1);
+        expect(received).toBeLessThanOrEqual(peers + 2);
+      });
+    }
+    console.log(`24 peers at once: ${perRound.map((bytes) => bytes.toFixed(0)).join(', ')} bytes per update, by round`);
+    // An update names the heads its author knew: without the relay's join
+    // that is one per peer after the first round, some 100 bytes more.
+    expect(perRound[rounds - 1]).toBeLessThan(perRound[0] + 40);
+    expect(relayRoom.doc.oplogFrontiers().length).toBeLessThanOrEqual(8);
+    const text = relayRoom.doc.getText('body').toString();
+    crowd.forEach((room) => expect(room.doc.getText('body').toString()).toBe(text));
+    // A late joiner still gets everything.
+    const late = joinRoom({ url: server.url, kind: 'document', id: 'crowd', user });
+    rooms.push(late);
+    await late.whenSynced();
+    expect(late.doc.getText('body').toString()).toBe(text);
+  });
 });

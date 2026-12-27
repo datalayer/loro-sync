@@ -223,6 +223,9 @@ class RoomImpl<K extends Kind> implements Room<K> {
   private flushScheduled = false;
   /** The version at the last flush or import: where an export of several local commits starts. */
   private sentVersion: VersionVector | null = null;
+  /** Updates received and not imported yet: a burst is imported in one pass. */
+  private incoming: Uint8Array[] = [];
+  private importScheduled = false;
 
   private channel: BroadcastChannel | null = null;
   private listeners: { [E in keyof RoomEvents]: Set<(value: RoomEvents[E]) => void> } = {
@@ -531,6 +534,10 @@ class RoomImpl<K extends Kind> implements Room<K> {
 
   private receive(bytes: Uint8Array): void {
     const { type, payload } = decodeFrame(bytes);
+    if (type !== MessageType.SYNC_SNAPSHOT && type !== MessageType.UPDATE) {
+      // In the order received: what follows may rely on the document.
+      this.importIncoming();
+    }
     switch (type) {
       case MessageType.SYNC_SNAPSHOT:
         this.stats.snapshotsReceived++;
@@ -566,11 +573,40 @@ class RoomImpl<K extends Kind> implements Room<K> {
     }
   }
 
+  /**
+   * Take an update from the server or another tab. It is imported in a task
+   * of its own, with the others that arrive before it runs: a burst from
+   * many peers costs one pass over the document, not one per update.
+   */
   private importRemote(payload: Uint8Array): void {
+    this.incoming.push(payload);
+    if (this.importScheduled) {
+      return;
+    }
+    this.importScheduled = true;
+    defer(() => {
+      this.importScheduled = false;
+      this.importIncoming();
+    });
+  }
+
+  private importIncoming(): void {
+    const incoming = this.incoming;
+    if (incoming.length === 0) {
+      return;
+    }
+    this.incoming = [];
     // What is waiting goes out first, so the next export starts after this import.
     this.flush();
     try {
-      const status = this.doc.import(payload);
+      let status;
+      if (incoming.length === 1) {
+        status = this.doc.import(incoming[0]);
+      } else {
+        status = this.doc.importBatch(incoming);
+        // What the merge of a burst needed is not kept until the next one.
+        this.doc.freeDiffCalculator();
+      }
       this.sentVersion = this.doc.oplogVersion();
       if (status && status.pending && this.socket) {
         // An update whose predecessors never came: ask for what is missing.
@@ -890,6 +926,23 @@ class RoomImpl<K extends Kind> implements Room<K> {
     for (const listener of Array.from(this.listeners[event])) {
       (listener as (value: RoomEvents[E]) => void)(value);
     }
+  }
+}
+
+/**
+ * Run in a task of its own, soon. A message channel is not slowed down in a
+ * hidden tab, as a timer is.
+ */
+function defer(run: () => void): void {
+  if (typeof MessageChannel === 'function') {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      channel.port1.close();
+      run();
+    };
+    channel.port2.postMessage(null);
+  } else {
+    setTimeout(run, 0);
   }
 }
 

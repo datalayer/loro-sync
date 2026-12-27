@@ -1,5 +1,30 @@
 # Changelog
 
+## 2.1.0
+
+Many peers editing one room at once: the time for all to agree and the bytes
+on the wire now grow with the number of edits, not faster. With 50 clients
+typing in one notebook cell the room converged 14 times faster and an update
+is 96 bytes instead of 315; 100 clients converge in seconds where they timed
+out. The frames of the protocol are unchanged.
+
+- Server and client (Python and TypeScript) import the updates that arrive
+  in one turn of the event loop in one pass (`import_batch`, `importBatch`),
+  not one by one. `RoomServer.receive` queues an update; `room.doc` holds
+  everything received whenever it is read.
+- The server joins the heads of a busy room: with more than `join_heads`
+  (8) concurrent heads it writes `meta.join`, a counter, with the commit
+  origin `sync-join`. New in the schema: `meta` may hold `join`.
+  `RoomServer(join_heads=0)` and the relay's `joinHeads: 0` never join.
+- Observers: a burst imported in one pass is one event that Loro reports as
+  a checkout (origin `checkout`), not one import per update with the origin
+  `loro-sync:remote`. `protocol.REMOTE_ORIGINS` has both, and
+  `protocol.BATCH_ORIGIN`, `JOIN_ORIGIN`, `META_JOIN`, `frontier_heads` are
+  new. TypeScript: `META_JOIN` and `JOIN_ORIGIN` in the core's kinds.
+- The Node relay sends what is committed on a room's `doc` in process to
+  its connections, as the Python server does. `RelayRoom.import` is gone:
+  `receiveUpdate` takes its place.
+
 ## 2.0.0
 
 The notebook mapping leaves this package: it is

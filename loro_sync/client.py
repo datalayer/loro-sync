@@ -12,6 +12,12 @@ The client keeps `client.doc` in step with the room: it sends every local
 commit, imports what the room sends, and after a lost connection reconnects
 and exchanges only what each side lacks (by version vector).
 
+Updates that arrive together are imported together, in one pass over the
+document: a burst from many peers costs one import, not one per update. An
+observer of the document sees a lone update as an import with the origin
+`loro-sync:remote`, and a burst as one event that Loro reports as a checkout
+(origin `checkout`); neither is local.
+
 A token that expires is given as a callable: the client asks it for a token
 when it first connects, keeps that token for its reconnections, and asks
 again once when the server refuses it (close 1008 or 4003).
@@ -208,6 +214,9 @@ class RoomClient:
         # Local updates held back by `transaction()`.
         self._holding = 0
         self._held: list = []
+        # Updates received and not imported yet: see `_import_incoming`.
+        self._incoming: list = []
+        self._import_scheduled = False
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._thread = 0
         self._task: Optional["asyncio.Task[None]"] = None
@@ -606,12 +615,17 @@ class RoomClient:
     def _receive(self, frame: bytes) -> None:
         message_type = frame[0]
         if message_type == UPDATE or message_type == SYNC_SNAPSHOT:
-            try:
-                loro_call(self.doc.import_with, frame[1:], REMOTE_ORIGIN)
-            except LoroError as error:
-                logger.error("Room %s/%s sent bytes that do not import: %s", self.kind, self.room_id, error)
-                self.last_error = ("invalid", str(error))
-        elif message_type == PRESENCE:
+            # Imported when the socket has nothing more to give in this turn
+            # of the loop, with whatever else it gave.
+            self._incoming.append(frame[1:])
+            if not self._import_scheduled:
+                self._import_scheduled = True
+                self._loop.call_soon(self._import_due)
+            return
+        if self._incoming:
+            # In the order received: what follows may rely on the document.
+            self._import_incoming()
+        if message_type == PRESENCE:
             try:
                 loro_call(self.presence.apply, frame[1:])
             except LoroError as error:
@@ -637,6 +651,33 @@ class RoomClient:
                 self._fail(KindMismatchError(message))
             if self.on_error is not None:
                 self.on_error(code, message)
+
+    def _import_due(self) -> None:
+        self._import_scheduled = False
+        self._import_incoming()
+
+    def _import_incoming(self) -> None:
+        """Import the updates received since the last call, in one pass."""
+        payloads = self._incoming
+        if not payloads:
+            return
+        self._incoming = []
+        if len(payloads) > 1:
+            try:
+                loro_call(self.doc.import_batch, payloads)
+                # What the merge of a burst needed is not kept until the next one.
+                self.doc.free_diff_calculator()
+                return
+            except LoroError:
+                # One of them does not import: one by one says which. Those
+                # the batch took are imported again, which changes nothing.
+                pass
+        for payload in payloads:
+            try:
+                loro_call(self.doc.import_with, payload, REMOTE_ORIGIN)
+            except LoroError as error:
+                logger.error("Room %s/%s sent bytes that do not import: %s", self.kind, self.room_id, error)
+                self.last_error = ("invalid", str(error))
 
     def _sync_done(self, payload: bytes) -> None:
         recorded = read_kind(self.doc)
