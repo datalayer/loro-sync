@@ -216,6 +216,10 @@ export class Presence<S = unknown> {
   /** Every published state by peer id, the local one included. */
   states(): Map<string, PresenceState<S>> {
     const states = new Map<string, PresenceState<S>>();
+    if (this.destroyed) {
+      // A closed room has nobody in it: the store refuses a read once destroyed.
+      return states;
+    }
     const all = this.store.getAllStates() as Record<string, unknown>;
     for (const peerId of Object.keys(all)) {
       const value = all[peerId];
@@ -332,7 +336,7 @@ export class Presence<S = unknown> {
 
   /** The local state as bytes, or null when nothing was published. */
   encodeLocal(): Uint8Array | null {
-    if (!this.hasLocal || this.store.get(this.peerId) === undefined) {
+    if (this.destroyed || !this.hasLocal || this.store.get(this.peerId) === undefined) {
       return null;
     }
     return this.store.encode(this.peerId);
@@ -475,6 +479,9 @@ export class Presence<S = unknown> {
    * the others: it waits for the next millisecond instead.
    */
   private write(): void {
+    if (this.destroyed) {
+      return;
+    }
     if (Date.now() <= this.lastWrittenAt) {
       if (this.trailing === null) {
         this.writeLater(1);

@@ -669,6 +669,8 @@ class RoomImpl<K extends Kind> implements Room<K> {
     this.setSynced(false);
     this.emit('error', { ...error, fatal: true });
     this.setStatus('closed');
+    // A room that failed is closed for good: its presence goes with it.
+    this.presence.destroy();
   }
 
   private dropSocket(resetPresence: boolean): void {
