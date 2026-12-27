@@ -4,7 +4,7 @@
 """An MCP server for rooms of every kind, built on `reactor_mcp_server`.
 
 Four extensions, one toolset each: `documents`, `decks`, `spreadsheets` and
-`notebooks-sync`. Their tools join the room they are asked about as a peer and
+`notebooks-loro`. Their tools join the room they are asked about as a peer and
 keep it open, so an agent edits a document, a deck, a spreadsheet or a
 notebook with the people who have it open.
 

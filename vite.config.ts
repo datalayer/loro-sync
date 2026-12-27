@@ -54,7 +54,7 @@ export default defineConfig(({mode}) => ({
       // The playground runs the package from its source, not from `lib`: it is
       // there to develop it, and a change should show without a build in
       // between. Consumers still get `lib`, through the `exports` map.
-      ...(['lexical', 'notebook', 'react'] as const).map((subpath) => ({
+      ...(['lexical', 'react'] as const).map((subpath) => ({
         find: new RegExp(`^@datalayer/loro-sync/${subpath}$`),
         replacement: fileURLToPath(new URL(`./src/${subpath}/index.ts`, import.meta.url)),
       })),

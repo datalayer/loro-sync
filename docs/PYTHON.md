@@ -3,14 +3,16 @@
 The Python package implements the same contract as the TypeScript one: the
 [protocol](PROTOCOL.md) and the [schemas](SCHEMAS.md). It has the room
 server, an asyncio client of a room, a model for each kind, and an
-[MCP server](MCP.md).
+[MCP server](MCP.md). The notebook's model is not in this package: it is
+`NotebookModel` of [nbmodel](https://github.com/datalayer/nbmodel), the notebook mapping, installed with it.
 
 ```python
 from loro_sync import (
     RoomServer, Room, RoomStore, LocalDirectoryStore, MemoryStore,   # the server
     RoomClient, RoomError, RoomRefused, KindMismatchError,           # the client
-    DocumentModel, DeckModel, SpreadsheetModel, NotebookModel,       # the models
+    DocumentModel, DeckModel, SpreadsheetModel,                      # the models
 )
+from nbmodel import NotebookModel                                    # the notebook's
 ```
 
 ## The room server
@@ -106,7 +108,8 @@ A host edits a live room through `room.doc` (a `LoroDoc`) and
 ## The client
 
 ```python
-from loro_sync import NotebookModel, RoomClient
+from loro_sync import RoomClient
+from nbmodel import NotebookModel
 
 async with RoomClient("ws://localhost:3002", "notebook", "nb-1", token=token) as client:
     notebook = NotebookModel(client.doc)
@@ -202,7 +205,7 @@ Every edit is one commit; `with model.batch():` groups several into one.
 | Model | |
 | --- | --- |
 | `DocumentModel(doc)` | Blocks of a Lexical document: `blocks()`, `get_block`, `insert_block`, `insert_blocks`, `append_block`, `replace_block`, `set_block_text`, `delete_block`, `move_block`, `text()`, `to_lexical()`, `load_lexical()`. `loro_sync.kinds.document` has block builders: `paragraph`, `heading`, `quote`, `code`, `jupyter_cell` |
-| `NotebookModel(doc)` | Cells, sources, outputs, metadata, execution state: `cells()`, `get_cell`, `insert_cell`, `add_code_cell`, `add_markdown_cell`, `delete_cell`, `move_cell`, `set_cell_source`, `insert_cell_source`, `delete_cell_source`, `append_output`, `set_outputs`, `clear_outputs`, `append_stream_text`, `set_execution_count`, `set_execution_state`, `as_dict()` and `from_dict()` (nbformat), `observe(callback)` |
+| `nbmodel.NotebookModel(doc)` | Cells, sources, outputs, metadata, execution state: `cells()`, `get_cell`, `insert_cell`, `add_code_cell`, `add_markdown_cell`, `delete_cell`, `move_cell`, `set_cell_source`, `insert_cell_source`, `delete_cell_source`, `append_output`, `set_outputs`, `clear_outputs`, `append_stream_text`, `set_execution_count`, `set_execution_state`, `as_dict()` and `from_dict()` (nbformat), `observe(callback)` |
 | `DeckModel(doc)` | Slides and components of a deck: `seed(spec)`, `repair()`, `to_dict()`, `meta`, `set_meta_field`, `slides()`, `get_slide`, `insert_slide`, `duplicate_slide`, `delete_slide`, `move_slide`, `get_slide_field`, `set_slide_field`, `delete_slide_field`, `splice_slide_text`, `components()`, `get_component`, `set_component`, `delete_component` |
 | `SpreadsheetModel(doc)` | Sheets and cells of a workbook: `seed(workbook)`, `repair()`, `sheets()`, `add_sheet`, `rename_sheet`, `used_range`, `read_range`, `get_cell`, `set_cells`, `set_range`, `insert_rows`, `insert_columns`, `delete_rows`, `delete_columns`. Cells are named `B3`, ranges `A1:C10`; a string starting with `=` is a formula; `read_range(..., formulas=False)` reads results, computed on demand (the `formulas` extra) and kept until a cell they read changes |
 

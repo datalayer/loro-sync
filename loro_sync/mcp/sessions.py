@@ -23,11 +23,11 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
 from loro import LoroDoc
+from nbmodel import NotebookModel
 
 from ..client import KindMismatchError, RoomClient, RoomError, RoomRefused
 from ..kinds.deck import DeckModel
 from ..kinds.document import DocumentModel
-from ..kinds.notebook import NotebookModel
 from ..kinds.spreadsheet import SpreadsheetModel
 from ..protocol import (
     CLOSE_NO_TOKEN,

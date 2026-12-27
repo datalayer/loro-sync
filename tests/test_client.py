@@ -10,12 +10,12 @@ import threading
 
 import pytest
 from click.testing import CliRunner
+from nbmodel import NotebookModel
 
 from loro_sync import (
     DocumentModel,
     KindMismatchError,
     MemoryStore,
-    NotebookModel,
     RoomClient,
     RoomError,
     RoomRefused,

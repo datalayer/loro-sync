@@ -32,10 +32,6 @@ export const DOCUMENT_TREE = 'document';
 export const DECK_TREE = 'deck';
 export const DECK_COMPONENTS = 'components';
 
-/** A notebook: a LoroTree with one root node whose children are the cells, and a state map. */
-export const NOTEBOOK_TREE = 'notebook';
-export const NOTEBOOK_STATE = 'state';
-
 export type RoomMeta = { kind: Kind; schema: number };
 
 /** What the room says it is, or null when it does not say yet. */

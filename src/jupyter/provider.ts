@@ -22,7 +22,7 @@ import {
   type TokenSource,
   joinRoom,
 } from '../core/room';
-import type { LoroNotebook } from './LoroNotebook';
+import type { LoroNotebook } from '@datalayer/nbmodel/jupyter';
 
 const KIND = 'notebook';
 

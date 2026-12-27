@@ -44,3 +44,9 @@ there is nothing to keep in sync by hand.
 
 The registry matches the repository, the workflow filename and the
 environment exactly; renaming any of them means re-registering.
+
+## What a release needs
+
+`nbmodel` and `@datalayer/nbmodel` (the notebook mapping this package
+depends on) at the version `pyproject.toml` and `package.json` ask for must
+be on PyPI and npm first: the workflow installs them from the registries.

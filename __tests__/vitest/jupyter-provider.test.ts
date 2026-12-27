@@ -5,15 +5,9 @@
 
 import type { NotebookChange } from '@jupyter/ydoc';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import {
-  LoroCodeCell,
-  LoroNotebook,
-  LoroNotebookProvider,
-  doorRoom,
-  jupyterServerRoom,
-  roomOfDoor,
-} from '../../src/jupyter';
-import { NotebookModel, type NotebookJSON } from '../../src/notebook';
+import { NotebookModel, type NotebookJSON } from '@datalayer/nbmodel';
+import { LoroCodeCell, LoroNotebook } from '@datalayer/nbmodel/jupyter';
+import { LoroNotebookProvider, doorRoom, jupyterServerRoom, roomOfDoor } from '../../src/jupyter';
 import { startRelayServer, type RelayServer } from '../../src/server';
 
 const ada = { id: 'ada', name: 'Ada', color: '#d1242f' };

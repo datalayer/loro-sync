@@ -1,23 +1,20 @@
-# JupyterLab: `@datalayer/loro-sync/jupyter`
+# A notebook in its room: `@datalayer/loro-sync/jupyter`
 
-A JupyterLab notebook on a Loro room: a shared model JupyterLab's
-`NotebookModel` and `CellModel` run on unchanged, the CodeMirror binding of a
-cell with the others' carets, and the provider that keeps the notebook in its
-room. It is built on the [notebook model](NOTEBOOK.md) and the
-[rooms](ROOMS.md).
+The provider that keeps a JupyterLab shared notebook in its
+[room](ROOMS.md), and where that room is on a Jupyter Server or behind a
+door.
 
-It needs `@jupyter/ydoc` (for its interfaces only: no Yjs document is
-created), `@jupyterlab/nbformat`, `@lumino/signaling`, `@lumino/coreutils`,
-`@codemirror/state` and `@codemirror/view`. They are optional peer
-dependencies: a JupyterLab application already has them.
+The notebook itself is not in this package. How a notebook is kept in a Loro
+document, the `LoroNotebook` JupyterLab runs on (`ISharedNotebook`) and its
+CodeMirror binding are [`@datalayer/nbmodel`](https://github.com/datalayer/nbmodel):
+the notebook mapping, which loro-sync uses and which has no sync of its own.
+See its [notebook model](https://github.com/datalayer/nbmodel/blob/main/docs/docs/notebook.md)
+and its [JupyterLab binding](https://github.com/datalayer/nbmodel/blob/main/docs/docs/jupyter.md).
 
 ```ts
 import { NotebookModel } from '@jupyterlab/notebook';
-import {
-  LoroNotebook,
-  LoroNotebookProvider,
-  jupyterServerRoom,
-} from '@datalayer/loro-sync/jupyter';
+import { LoroNotebookProvider, jupyterServerRoom } from '@datalayer/loro-sync/jupyter';
+import { LoroNotebook } from '@datalayer/nbmodel/jupyter';
 
 const sharedModel = new LoroNotebook();
 const provider = new LoroNotebookProvider({
@@ -30,98 +27,11 @@ const model = new NotebookModel({ sharedModel });
 model.readOnly = provider.readOnly;         // a viewer does not edit
 ```
 
-## `LoroNotebook`
-
-Implements `ISharedNotebook` of `@jupyter/ydoc`. Its cells are `LoroCodeCell`,
-`LoroMarkdownCell` and `LoroRawCell` (`ISharedCodeCell`, `ISharedMarkdownCell`,
-`ISharedRawCell`); `isLoroCell(sharedModel)` tells them from Yjs cells.
-
-| Member | |
-| --- | --- |
-| `new LoroNotebook({doc?})` | On a new `LoroDoc`, or on the one given. |
-| `doc`, `model` | The Loro document and the `NotebookModel` over it. |
-| `cells`, `getCell`, `addCell`, `insertCell(s)`, `moveCell(s)`, `deleteCell`, `deleteCellRange` | A move writes the cell's place, not its content. A moved cell is told as a delete and an insert of a new wrapper, as JupyterLab expects. |
-| `metadata`, `getMetadata`, `setMetadata`, `updateMetadata`, `deleteMetadata` | Only the keys that differ are written. |
-| `nbformat`, `nbformat_minor`, `getState`, `setState` | `document_id` is in the state: what a server-side execution names the room by. |
-| `getSource`, `setSource`, `toJSON`, `fromJSON` | nbformat. |
-| `changed`, `metadataChanged`, `disposed` | The same change shapes as `YNotebook`: `cellsChange`, `metadataChange`, `nbformatChanged`, `stateChange`. |
-| `transact(fn, undoable = true, origin?)` | One commit: one update sent, one change told. |
-| `undo()`, `redo()`, `canUndo()`, `canRedo()`, `clearUndoHistory()`, `undoManager` | Local changes only: what others and the server write is never undone. |
-| `awareness` | A Yjs-awareness-shaped view of the room's presence, for JupyterLab code that reads `awareness.getStates()`. |
-| `presence`, `cellPresence`, `setPresence(presence)` | The room's presence; `cellPresence.collaboratorsIn(cellId)` and `subscribe(cellId, fn)` tell one cell's collaborators. The provider sets it. |
-| `suspend()`, `resume()` | Stop following the document, then read it once: the provider does it around the first load. |
-
-A cell has what `YCodeCell`, `YMarkdownCell` and `YRawCell` have: `getSource`,
-`setSource`, `updateSource(start, end, text)`, metadata, `execution_count`,
-`executionState`, `getOutputs`, `setOutputs`, `updateOutputs`, `clearOutputs`,
-`appendStreamOutput`, `removeStreamOutput`, attachments, and a `changed`
-signal with `sourceChange` (a text delta), `outputsChange`,
-`streamOutputChange`, `executionCountChange`, `executionStateChange`,
-`metadataChange` and `attachmentsChange`.
-
-What differs from the Yjs models:
-
-- Undo is the notebook's: `disableDocumentWideUndoRedo` is `false` and a
-  cell's `undo()` is the notebook's. A Loro undo manager is scoped to a
-  document, not to one text.
-- `dirty` is local. The server saves the room; an edit does not set it.
-- There is no `ydoc`, `ysource` or `ymodel`: an extension that reads them
-  must check `isLoroCell` first.
-
-## The CodeMirror binding
-
-```ts
-import { loroBinding, loroCursors, loroCollaboration } from '@datalayer/loro-sync/jupyter';
-```
-
-| Extension | |
-| --- | --- |
-| `loroBinding(cell)` | What is typed is written to the cell's text as splices, in one commit per editor transaction. What the room changes is dispatched to the editor as CodeMirror changes, marked `Transaction.remote` and kept out of the editor's history. Nothing is echoed. An undo restores the selection it was made with. |
-| `loroCursors(cell)` | Publishes the local selection as Loro cursors (they stay on their character while others edit), throttled by the room's presence. Draws the others' carets with their name and color, and their selections. Only the editors of the cell a collaborator is in are redrawn. |
-| `loroCollaboration(cell)` | Both. |
-
-A change made while composing (IME) is written like any other; a remote change
-never moves the local caret or the composition.
-
-### In place of the Y binding
-
-JupyterLab binds an editor to its shared model with one editor extension,
-named `shared-model-binding`, that the plugin
-`@jupyterlab/codemirror-extension:binding` registers with
-`ybinding({ytext: sharedModel.ysource, undoManager})`. A Loro cell has no
-`ysource`. An application registers the same name with a factory that
-chooses by the cell:
-
-```ts
-import { ybinding } from '@jupyterlab/codemirror';
-import { isLoroCell, loroBinding, loroCursors } from '@datalayer/loro-sync/jupyter';
-
-extensions.addExtension({
-  name: 'shared-model-binding',
-  factory: ({ model }) => {
-    const sharedModel = model.sharedModel;
-    return EditorExtensionRegistry.createImmutableExtension(
-      isLoroCell(sharedModel)
-        ? loroBinding(sharedModel)
-        : ybinding({ ytext: sharedModel.ysource, undoManager: sharedModel.undoManager ?? undefined }),
-    );
-  },
-});
-extensions.addExtension({
-  name: 'loro-remote-cursors',
-  factory: ({ model }) =>
-    isLoroCell(model.sharedModel)
-      ? EditorExtensionRegistry.createImmutableExtension(loroCursors(model.sharedModel))
-      : null,
-});
-```
-
-A registry refuses a name twice: in JupyterLab the labextension of
-`jupyter-server-nbmodel` disables `@jupyterlab/codemirror-extension:binding`
-and registers this factory; `@datalayer/jupyter-react` owns its registry and
-registers it directly. The Yjs cursors extension (`remote-user-cursors` of
-`@jupyter/collaboration-extension`) reads `ysource` and must not run on a Loro
-cell.
+The provider joins the room on the notebook's own Loro document
+(`notebook.doc`), and gives the notebook the room's presence
+(`notebook.setPresence(room.presence)`): from then on the notebook's
+`awareness`, who is in which cell and the carets of the CodeMirror binding
+are the room's.
 
 ## `LoroNotebookProvider`
 
@@ -146,16 +56,12 @@ Where the room is:
 
 ## Speed
 
-Measured by `__tests__/vitest/jupyter-notebook.test.ts` and
-`jupyter-provider.test.ts` on a 1,000-cell notebook (272 KiB snapshot):
+Measured by `__tests__/vitest/jupyter-provider.test.ts` on a 1,000-cell
+notebook (272 KiB snapshot):
 
 | | |
 | --- | --- |
-| Open, from the snapshot | 24 ms (160 ms when the document is followed change by change, hence `suspend()`) |
 | Open through the provider and a local relay | 26 ms, 3 frames sent, 4 received: nothing per cell |
-| A keystroke, with its import by a peer | 0.2 ms, 95 bytes, one frame |
-| Insert, move, delete a cell | 5 ms, 3 ms, 2 ms |
 
-A remote change patches the cells it names: the `cells` array is the same
-array, the other cells' wrappers are the same objects, and a stream output
-grows in place (`streamOutputChange`).
+What the notebook itself costs (a keystroke, a cell inserted or moved, a
+remote change) is measured in `@datalayer/nbmodel`.

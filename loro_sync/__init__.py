@@ -8,13 +8,13 @@ kinds (document, deck, spreadsheet, notebook).
 - `loro_sync.rooms`: the room server, usable as a library by any host.
 - `loro_sync.client`: an asyncio client of a room.
 - `loro_sync.kinds`: what each kind stores, and a model to read and edit
-  each: `DocumentModel`, `DeckModel`, `SpreadsheetModel`, `NotebookModel`.
+  each: `DocumentModel`, `DeckModel`, `SpreadsheetModel`. A notebook's is
+  `nbmodel.NotebookModel`: the notebook mapping is the `nbmodel` package.
 """
 
 from .client import KindMismatchError, RoomClient, RoomError, RoomRefused
 from .kinds.deck import DeckModel
 from .kinds.document import DocumentModel
-from .kinds.notebook import NotebookModel
 from .kinds.spreadsheet import SpreadsheetModel
 from .rooms import LocalDirectoryStore, MemoryStore, Room, RoomServer, RoomStore
 
@@ -24,7 +24,6 @@ __all__ = [
     "KindMismatchError",
     "LocalDirectoryStore",
     "MemoryStore",
-    "NotebookModel",
     "Room",
     "RoomClient",
     "RoomError",

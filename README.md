@@ -12,8 +12,8 @@ notebooks. One protocol, one room API, one presence model, in TypeScript
 - **Rooms**: `joinRoom` gives a `LoroDoc` kept in sync with a server, with
   reconnection, catch-up by version vector, token renewal and a read-only mode.
 - **Presence**: who is in the room and where, per room, throttled.
-- **Kinds**: a Lexical binding for documents, a notebook model for
-  notebooks; decks and spreadsheets bring their own schema.
+- **Kinds**: a Lexical binding for documents; notebooks on the notebook
+  mapping of [nbmodel](https://github.com/datalayer/nbmodel); decks and spreadsheets bring their own schema.
 - **Fast**: binary frames, the bytes of each edit and nothing more, no work
   per keystroke that grows with the document. See [Performance](docs/PERFORMANCE.md).
 
@@ -56,7 +56,7 @@ The room is at `<url>/<kind>/<id>?token=<token>`. See [Rooms](docs/ROOMS.md).
 | --- | --- | --- |
 | `@datalayer/loro-sync` | Rooms, presence, protocol, kinds | `loro-crdt` |
 | `@datalayer/loro-sync/lexical` | A Lexical editor over a document room | Lexical, React |
-| `@datalayer/loro-sync/notebook` | A notebook model over a notebook room | `loro-crdt` |
+| `@datalayer/loro-sync/jupyter` | `LoroNotebookProvider`: a JupyterLab shared notebook of `@datalayer/nbmodel` kept in its room | `@datalayer/nbmodel` |
 | `@datalayer/loro-sync/react` | `useRoom`, `useRoomState`, `usePresence`, `useCollaborators`, `useOwnPeers` | React |
 | `@datalayer/loro-sync/server` | A Node relay for development and tests | Node, `ws` |
 
@@ -80,8 +80,14 @@ See [Lexical](docs/LEXICAL.md).
 
 ## A notebook
 
+How a notebook is kept in a Loro document is [nbmodel](https://github.com/datalayer/nbmodel)'s: the notebook
+mapping (nbformat to and from Loro), which this package depends on and which
+has no sync of its own. A notebook room is a room whose document that model
+reads and edits.
+
 ```ts
-import { NotebookModel } from '@datalayer/loro-sync/notebook';
+import { joinRoom } from '@datalayer/loro-sync';
+import { NotebookModel } from '@datalayer/nbmodel';
 
 const room = joinRoom({ url, kind: 'notebook', id, token, user });
 await room.whenSynced();
@@ -94,7 +100,8 @@ notebook.subscribe(({ origin, changes }) => {});
 notebook.toJSON();              // nbformat
 ```
 
-See [Notebook](docs/NOTEBOOK.md).
+See nbmodel's [notebook model](https://github.com/datalayer/nbmodel/blob/main/docs/docs/notebook.md), and
+[a notebook in its room](docs/JUPYTER.md) for JupyterLab.
 
 ## Kinds and schemas
 
@@ -131,12 +138,13 @@ loro-sync-ws-server --host localhost --port 3002 --store .loro-sync
 serves every kind at `ws://localhost:3002/<kind>/<id>` and keeps rooms in
 `.loro-sync/<kind>/<id>.loro`. The package also has the room server as a
 library (`RoomServer`), an asyncio client (`RoomClient`), a model for each
-kind (`DocumentModel`, `DeckModel`, `SpreadsheetModel`, `NotebookModel`) and
-an MCP server whose tools edit rooms with the people in them
+kind (`DocumentModel`, `DeckModel`, `SpreadsheetModel`, and `NotebookModel`
+of `nbmodel` for notebooks) and an MCP server whose tools edit rooms with the people in them
 (`loro-sync-mcp-server`). See [Python](docs/PYTHON.md) and [MCP](docs/MCP.md).
 
 ```python
-from loro_sync import NotebookModel, RoomClient
+from loro_sync import RoomClient
+from nbmodel import NotebookModel
 
 async with RoomClient("ws://localhost:3002", "notebook", "nb-1") as client:
     notebook = NotebookModel(client.doc)

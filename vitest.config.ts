@@ -5,7 +5,7 @@
 
 import { defineConfig } from 'vitest/config';
 
-// The core, the notebook model and the relay are tested in Node, without the
+// The core, the notebook's room and the relay are tested in Node, without the
 // playground's Vite plugins. The Lexical binding's tests run under jest (jsdom).
 export default defineConfig({
   test: {

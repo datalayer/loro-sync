@@ -4,7 +4,7 @@
 """An asyncio client of a loro-sync room, for agents and tools.
 
     async with RoomClient("ws://localhost:3002", "notebook", "nb-1", token=token) as client:
-        notebook = NotebookModel(client.doc)
+        notebook = nbmodel.NotebookModel(client.doc)
         notebook.add_code_cell("print('hello')")     # committed, so sent
         await client.flush()
 

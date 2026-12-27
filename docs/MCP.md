@@ -14,10 +14,14 @@ four extensions, one per kind, each with a toolset of its own.
 | `documents` | `document` | 12, named `document_*` |
 | `decks` | `deck` | 14, named `deck_*` |
 | `spreadsheets` | `spreadsheet` | 10, named `spreadsheet_*` |
-| `notebooks-sync` | `notebook` | 8, named `notebook_*` |
+| `notebooks-loro` | `notebook` | 8, named `notebook_*` |
 
-The notebooks' toolset is `notebooks-sync` because `notebooks` is the toolset
-of the Jupyter MCP server, which a host may load beside this one.
+`notebooks-loro` is one toolset. Its tools here edit the notebook in its
+Loro room, with the people who have it open, and run nothing (there is no
+kernel here). A host that also loads the Jupyter MCP server on Loro gets
+that server's tools in the same toolset, the ones that run cells on a
+kernel included. There is no toolset named `notebooks`: a notebook toolset
+names what it works on, `notebooks-loro` or `notebooks-yjs`.
 
 ## Install and run
 
@@ -316,7 +320,7 @@ first value (nothing spills); a whole column or row (`A:A`) is read up to its
 last cell with content; `INDIRECT`, `OFFSET` and the functions that answer a
 cell's address (`ROW`, `COLUMN`, `CELL`) read `#NAME?`.
 
-### `notebooks-sync`
+### `notebooks-loro`
 
 A cell is named by its id or its index.
 

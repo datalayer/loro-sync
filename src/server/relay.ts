@@ -14,7 +14,7 @@ import type { IncomingMessage } from 'node:http';
 import { EphemeralStore, LoroDoc, VersionVector } from 'loro-crdt';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { type Kind, isKind, readMeta, writeMeta } from '../core/kinds';
-import { initNotebook } from '../notebook/NotebookModel';
+import { initNotebook } from '@datalayer/nbmodel';
 import {
   CloseCode,
   MessageType,

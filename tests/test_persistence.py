@@ -8,10 +8,10 @@ import json
 
 import pytest
 from loro import ExportMode, LoroDoc
+from nbmodel import NotebookModel
 
 from loro_sync import protocol
 from loro_sync.kinds.document import DocumentModel, heading, paragraph
-from loro_sync.kinds.notebook import NotebookModel
 from loro_sync.rooms import (
     ConnectionRefused,
     LocalDirectoryStore,

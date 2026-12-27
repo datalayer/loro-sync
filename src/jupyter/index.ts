@@ -4,40 +4,12 @@
  */
 
 /**
- * JupyterLab on Loro: a shared notebook for JupyterLab's models, its
- * CodeMirror binding with remote carets, and the provider that keeps it in
- * its room. It needs `@jupyter/ydoc` (for its interfaces only),
- * `@lumino/signaling`, `@lumino/coreutils`, `@codemirror/state` and
- * `@codemirror/view`: optional peers, which a JupyterLab application has.
+ * A notebook in its room: the provider that joins the room of a
+ * `LoroNotebook` (the shared notebook of `@datalayer/nbmodel/jupyter`), and
+ * where that room is on a Jupyter Server or behind a door. The notebook
+ * itself, its schema and its CodeMirror binding are `@datalayer/nbmodel`'s.
  */
 
-export {
-  LoroBaseCell,
-  LoroCodeCell,
-  LoroMarkdownCell,
-  LoroNotebook,
-  LoroRawCell,
-  LoroUndoManager,
-  NO_UNDO_PREFIX,
-  ORIGIN_EDIT,
-  ORIGIN_NO_UNDO,
-  ORIGIN_SILENT,
-  isLoroCell,
-  type LoroCell,
-  type LoroNotebookOptions,
-  type UndoSelectionSource,
-  type UndoStackItem,
-} from './LoroNotebook';
-export {
-  LoroAwareness,
-  toJupyterUser,
-  toPresenceUser,
-  type AwarenessChange,
-  type AwarenessState,
-  type JupyterUser,
-} from './awareness';
-export { CellPresence } from './cellPresence';
-export { loroBinding, loroCollaboration, loroCursors, loroSyncAnnotation } from './codemirror';
 export {
   LoroNotebookProvider,
   doorRoom,

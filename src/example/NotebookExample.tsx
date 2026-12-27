@@ -5,7 +5,7 @@
 
 /**
  * A notebook room: two panes, each a list of cells over the notebook model
- * of `@datalayer/loro-sync/notebook`, with who is in which cell. There is no
+ * of `@datalayer/nbmodel`, with who is in which cell. There is no
  * kernel here: "Run" writes what a kernel would, to show outputs and the
  * execution state travelling.
  */
@@ -22,7 +22,7 @@ import {
 } from '@primer/octicons-react';
 import { Box } from '@datalayer/primer-addons';
 import type { Collaborator, NotebookSelection, Room } from '@datalayer/loro-sync';
-import { NotebookModel, type NotebookCell } from '@datalayer/loro-sync/notebook';
+import { NotebookModel, type NotebookCell } from '@datalayer/nbmodel';
 import { useCollaborators } from '@datalayer/loro-sync/react';
 import { RoomPane } from './RoomPane';
 import { PEOPLE, type PlaygroundSettings } from './settings';

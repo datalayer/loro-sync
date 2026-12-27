@@ -10,8 +10,8 @@ import { EditorView } from '@codemirror/view';
 import { LoroDoc } from 'loro-crdt';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Presence, type NotebookSelection } from '../../src/core/presence';
-import { LoroNotebook, loroBinding, loroCollaboration, type LoroCell } from '../../src/jupyter';
-import { NotebookModel } from '../../src/notebook';
+import { NotebookModel } from '@datalayer/nbmodel';
+import { LoroNotebook, loroBinding, loroCollaboration, type LoroCell } from '@datalayer/nbmodel/jupyter';
 
 const views: EditorView[] = [];
 const presences: Presence<NotebookSelection>[] = [];

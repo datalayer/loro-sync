@@ -2,8 +2,8 @@
 
 What each kind keeps in the room's Loro document. The names are the same in
 TypeScript and in Python. The Python package has a model for each
-(`DocumentModel`, `DeckModel`, `SpreadsheetModel`, `NotebookModel`): see
-[Python](PYTHON.md#models).
+(`DocumentModel`, `DeckModel`, `SpreadsheetModel`, and `nbmodel`'s
+`NotebookModel`): see [Python](PYTHON.md#models).
 
 Every room: root `LoroMap` `meta` = `{kind, schema: 1}`.
 
@@ -86,6 +86,10 @@ array is held under the key of its array):
 
 ## `notebook`
 
+The notebook's schema is defined and implemented by
+[nbmodel](https://github.com/datalayer/nbmodel) (`nbmodel` in Python, `@datalayer/nbmodel` in TypeScript); it
+is repeated here for reference.
+
 Root `LoroTree` `notebook` with one root node, and root `LoroMap` `state`
 (for example `document_id`).
 
@@ -109,7 +113,8 @@ The root's children are the cells, in order. Cell node data:
 | `execution_state` | `idle` \| `running`; stored, not exported to nbformat | code |
 | `outputs` | `LoroList` of `LoroMap`; a stream output's `text` is a `LoroText` | code |
 
-The server seeds a new room with an empty notebook (one root, no cell).
+The server seeds a new room with an empty notebook (one root, no cell):
+`loro_sync.kinds.notebook.NotebookHandler` in Python, the relay in Node.
 
 Text indices: JavaScript counts UTF-16 units, Python Unicode code points. No
 index crosses the two here: edits travel as Loro operations, and presence

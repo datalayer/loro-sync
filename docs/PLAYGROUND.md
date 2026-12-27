@@ -16,7 +16,7 @@ of the room `ws://localhost:3002/<kind>/<id>`:
 | Tab | What it shows |
 | --- | --- |
 | Document | Two Lexical editors with each other's carets and selections |
-| Notebook | Two cell lists over the notebook model: edit, add, move, delete, a simulated run, who is in which cell |
+| Notebook | Two cell lists over the notebook model of `@datalayer/nbmodel`: edit, add, move, delete, a simulated run, who is in which cell |
 | Deck, Spreadsheet | The raw room: the document as JSON and the presence, and a field to publish a selection |
 
 The address bar sets it up: `?room=<id>`, `?ws=<base url>`, `?panes=1` (open
@@ -32,7 +32,7 @@ npm run server:py:mcp       # loro-sync-mcp-server on http://localhost:3001/mcp,
 Open the playground with `?mcp` (`http://localhost:3000/?mcp#document`): each
 tab gets a menu of the [MCP server](MCP.md)'s tools for its kind. The menu
 connects to `http://localhost:3001/mcp?only=<toolset>` (`documents`,
-`notebooks-sync`, `decks`, `spreadsheets`), lists the tools, and calls the
+`notebooks-loro`, `decks`, `spreadsheets`), lists the tools, and calls the
 chosen one with `room_id` set to the playground's room. Required arguments
 are asked; optional ones are left out, so an insert without `index` appends.
 The result shown is the call's `structuredContent.result`, or the tool's
@@ -63,7 +63,7 @@ playground's inspector does not: their tools answer that the room is empty.
 | --- | --- |
 | `src/core` | Protocol, room, presence: the package root |
 | `src/lexical` | `./lexical` |
-| `src/notebook` | `./notebook` |
+| `src/jupyter` | `./jupyter`, a notebook in its room |
 | `src/react` | `./react` |
 | `src/server` | `./server`, the Node relay |
 | `src/example`, `src/demo.tsx` | The playground |

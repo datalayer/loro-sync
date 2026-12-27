@@ -180,8 +180,8 @@ Also exported by the root: `KINDS`, `isKind`, `readMeta`, `writeMeta`,
 `encodeError`, `decodeError`, `encodeWelcome`, `decodeWelcome`,
 `isEmptyVersion`, `roomUrl`, `parseRoomPath`, `bytesToBase64`,
 `base64ToBytes`, the `Presence` class, and the container names
-(`META_CONTAINER`, `DOCUMENT_TREE`, `DECK_TREE`, `DECK_COMPONENTS`,
-`NOTEBOOK_TREE`, `NOTEBOOK_STATE`).
+(`META_CONTAINER`, `DOCUMENT_TREE`, `DECK_TREE`, `DECK_COMPONENTS`). A
+notebook's container names are `@datalayer/nbmodel`'s.
 
 ## The Node relay: `@datalayer/loro-sync/server`
 
