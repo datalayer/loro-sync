@@ -11,16 +11,22 @@
 The client keeps `client.doc` in step with the room: it sends every local
 commit, imports what the room sends, and after a lost connection reconnects
 and exchanges only what each side lacks (by version vector).
+
+A token that expires is given as a callable: the client asks it for a token
+when it first connects, keeps that token for its reconnections, and asks
+again once when the server refuses it (close 1008 or 4003).
 """
 
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import random
 import threading
 import time
-from typing import Any, Callable, Dict, Optional
+from contextlib import contextmanager
+from typing import Any, Awaitable, Callable, Dict, Iterator, Mapping, Optional, Tuple, Union
 
 from loro import EphemeralStore, ExportMode, LoroDoc, VersionVector
 
@@ -37,6 +43,7 @@ from .protocol import (
     PRESENCE_REQUEST,
     PRESENCE_TIMEOUT_MS,
     REMOTE_ORIGIN,
+    RENEWABLE_CLOSE_CODES,
     SYNC_DONE,
     SYNC_REQUEST,
     SYNC_SNAPSHOT,
@@ -72,7 +79,9 @@ class RoomError(Exception):
 
 
 class RoomRefused(RoomError):
-    """The server closed the connection for good (4001, 4003, 4004)."""
+    """The server closed the connection for good: 4001, 4003 or 4004, or
+    1008 for a client whose renewed token was refused too. A token provider
+    raises it to say the token will not be given, so the client stops."""
 
     def __init__(self, code: int, reason: str):
         super().__init__(f"Refused by the room server: {code} {reason}")
@@ -84,6 +93,14 @@ class KindMismatchError(RoomError):
     """The room is of another kind than the one this client asked for."""
 
 
+# What gives a room token when asked: a function or a coroutine function.
+TokenProvider = Callable[[], Union[str, Awaitable[str]]]
+
+
+def _now_ms() -> int:
+    return time.time_ns() // 1_000_000
+
+
 class RoomClient:
     """A connection to one room, kept alive.
 
@@ -91,7 +108,16 @@ class RoomClient:
         base_url: the server's base URL (``ws://host:port`` or deeper).
         kind: `document`, `deck`, `spreadsheet` or `notebook`.
         room_id: the room's id.
-        token: sent as the `token` query parameter.
+        token: sent as the `token` query parameter. A string is used as it
+            is, for every connection: a refusal (4003) is final. A callable
+            (it may be a coroutine function) is a token that can be renewed:
+            it is called before the first connection, its token is kept for
+            the reconnections, and it is called again, once, when the server
+            closes with 1008 or 4003; the client then retries at once, and a
+            second refusal is final. It raises `RoomRefused` to stop the
+            client; any other exception is retried like a lost connection.
+        headers: extra HTTP headers of the WebSocket handshake (a cookie and
+            an XSRF token for a Jupyter Server, an `Authorization`).
         doc: the LoroDoc to sync; a new one by default. One that already has
             content catches up instead of loading a snapshot.
         user: this client's identity in presence:
@@ -115,6 +141,12 @@ class RoomClient:
         read_only: whether the connection may only view the room. Set from
             the server's WELCOME frame, and again whenever the level changes;
             local edits made while read-only are not accepted by the room.
+        last_close: the WebSocket close ``(code, reason)`` the last
+            connection ended with (see the close codes of the protocol), None
+            while no connection ended. It says why a client stopped or is
+            reconnecting.
+        last_error: the ``(code, message)`` of the last error: an ERROR
+            frame, or ``("token", ...)`` when the token provider raised.
     """
 
     def __init__(
@@ -123,7 +155,8 @@ class RoomClient:
         kind: str,
         room_id: str,
         *,
-        token: Optional[str] = None,
+        token: Union[None, str, TokenProvider] = None,
+        headers: Optional[Mapping[str, str]] = None,
         doc: Optional[LoroDoc] = None,
         user: Optional[Dict[str, Any]] = None,
         reconnect: bool = True,
@@ -136,7 +169,14 @@ class RoomClient:
     ):
         self.kind = kind
         self.room_id = room_id
-        self.url = room_url(base_url, kind, room_id, token)
+        self.base_url = base_url
+        self.headers = dict(headers) if headers else None
+        self._token_provider: Optional[TokenProvider] = token if callable(token) else None
+        self._token: Optional[str] = None if callable(token) else token
+        # Whether the provider is to be asked before the next connection, and
+        # whether it was already asked again since the last sync.
+        self._ask_token = self._token_provider is not None
+        self._token_renewed = False
         self.doc = doc if doc is not None else LoroDoc()
         self.presence = EphemeralStore(PRESENCE_TIMEOUT_MS)
         self.peer_id = str(self.doc.peer_id)
@@ -156,9 +196,18 @@ class RoomClient:
         self.read_only = False
         self.access: Optional[str] = None
         self.last_error: Optional[tuple] = None
+        self.last_close: Optional[Tuple[int, str]] = None
         self.connection_count = 0
 
         self._presence_value: Optional[Dict[str, Any]] = None
+        # Presence writes: see `_write_presence`.
+        self._presence_lock = threading.Lock()
+        self._presence_written_ms = 0
+        self._presence_waiting: Optional[Tuple[Optional[Dict[str, Any]]]] = None
+        self._presence_timer = False
+        # Local updates held back by `transaction()`.
+        self._holding = 0
+        self._held: list = []
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._thread = 0
         self._task: Optional["asyncio.Task[None]"] = None
@@ -206,9 +255,10 @@ class RoomClient:
         self._closing = True
         if self.synced:
             if self._presence_value is not None:
-                self.presence.delete(self.peer_id)
+                self._presence_value = None
+                self._write_presence(None)
             try:
-                await asyncio.wait_for(self._outbox.join(), 2.0)
+                await asyncio.wait_for(self.flush(), 2.0)
             except asyncio.TimeoutError:
                 pass
         self.synced = False
@@ -243,7 +293,13 @@ class RoomClient:
 
     async def flush(self, timeout: Optional[float] = None) -> None:
         """Wait until every queued frame was written to the socket."""
-        await asyncio.wait_for(self._outbox.join(), timeout)
+        await asyncio.wait_for(self._flush(), timeout)
+
+    async def _flush(self) -> None:
+        while self._presence_timer:
+            # A presence value is waiting for its millisecond.
+            await asyncio.sleep(0.001)
+        await self._outbox.join()
 
     # -- document
 
@@ -252,6 +308,45 @@ class RoomClient:
         if origin is not None:
             self.doc.set_next_commit_origin(origin)
         self.doc.commit()
+
+    @contextmanager
+    def transaction(self, origin: Optional[str] = None) -> Iterator[LoroDoc]:
+        """Edit the document all or nothing: ``with client.transaction(): ...``.
+
+        What the block changes is sent as one update when the block ends. If
+        the block raises, its edits are undone before anything is sent, and
+        the exception goes on: the document is what it was. Loro cannot drop
+        operations once made, so the edits and what undoes them travel
+        together, in one update: a peer never holds the half-made change (its
+        document is the same before and after, though an observer may be
+        told of a node made and removed).
+
+        The block does not await: an update received in the middle of it
+        would be undone with it. Blocks may be nested; the outermost decides.
+        """
+        doc = self.doc
+        # Committed first: what is pending is not in the frontiers.
+        doc.commit()
+        before = doc.oplog_frontiers
+        version = doc.oplog_vv
+        self._holding += 1
+        try:
+            yield doc
+        except BaseException:
+            doc.commit()
+            if doc.oplog_frontiers != before:
+                doc.revert_to(before)
+            raise
+        finally:
+            if origin is not None:
+                doc.set_next_commit_origin(origin)
+            doc.commit()
+            self._holding -= 1
+            if self._holding == 0:
+                held, self._held = self._held, []
+                if held and self.synced:
+                    # One commit is sent as Loro made it; several, as one export.
+                    self._post(_UPDATE + (held[0] if len(held) == 1 else doc.export(ExportMode.Updates(version))))
 
     @property
     def seeded(self) -> bool:
@@ -273,18 +368,72 @@ class RoomClient:
             "kind": self.kind,
             "selection": selection,
             "focused": focused,
-            "at": int(time.time() * 1000),
+            "at": _now_ms(),
         }
-        self.presence.set(self.peer_id, self._presence_value)
+        self._write_presence(self._presence_value)
 
     def clear_presence(self) -> None:
         """Stop publishing this client's presence."""
         if self._presence_value is not None:
             self._presence_value = None
+            self._write_presence(None)
+
+    def _write_presence(self, value: Optional[Dict[str, Any]]) -> None:
+        """Write this client's presence in the store (None withdraws it).
+
+        The store is last-writer-wins on a millisecond clock: of two writes
+        of one key in the same millisecond, peers keep the first. So a write
+        goes to the store at once when the millisecond of the previous one is
+        over, which is the case of a lone write; otherwise it waits for the
+        next millisecond, and a later write replaces the one waiting. The
+        last value is always the one published.
+        """
+        with self._presence_lock:
+            loop = self._loop
+            if loop is None or loop.is_closed():
+                # Not connected: nothing is sent, and the value is published
+                # when the room is synced.
+                self._store_presence(value)
+                return
+            if not self._presence_timer and _now_ms() > self._presence_written_ms:
+                self._store_presence(value)
+                return
+            self._presence_waiting = (value,)
+            if self._presence_timer:
+                return
+            self._presence_timer = True
+        if threading.get_ident() == self._thread:
+            loop.call_later(0.001, self._write_waiting_presence)
+        else:
+            loop.call_soon_threadsafe(loop.call_later, 0.001, self._write_waiting_presence)
+
+    def _write_waiting_presence(self) -> None:
+        with self._presence_lock:
+            if _now_ms() > self._presence_written_ms:
+                waiting, self._presence_waiting = self._presence_waiting, None
+                self._presence_timer = False
+                if waiting is not None:
+                    self._store_presence(waiting[0])
+                return
+        self._loop.call_later(0.001, self._write_waiting_presence)
+
+    def _store_presence(self, value: Optional[Dict[str, Any]]) -> None:
+        if value is None:
             self.presence.delete(self.peer_id)
+        else:
+            self.presence.set(self.peer_id, value)
+        # Read after the write: the store's own clock is not ahead of it.
+        self._presence_written_ms = _now_ms()
 
     def peers(self) -> Dict[str, Dict[str, Any]]:
-        """The presence of the other peers, by peer id."""
+        """The presence of the other connections in the room, by peer id:
+        ``{"user", "kind", "selection", "focused", "at"}`` each.
+
+        One entry per connection, not per person: a user with the room open
+        in two tabs has two entries with the same ``user["id"]``, and another
+        connection of this client's own user is listed like any other. Only
+        this client's own entry is left out.
+        """
         self.presence.remove_outdated()
         return {
             key: value
@@ -296,8 +445,8 @@ class RoomClient:
         while True:
             await asyncio.sleep(self.presence_interval)
             if self._presence_value is not None and self.synced:
-                self._presence_value["at"] = int(time.time() * 1000)
-                self.presence.set(self.peer_id, self._presence_value)
+                self._presence_value["at"] = _now_ms()
+                self._write_presence(self._presence_value)
 
     # -- outgoing
 
@@ -310,7 +459,9 @@ class RoomClient:
     def _on_local_update(self, update: bytes) -> bool:
         # While not synced nothing is queued: the handshake sends what the
         # server lacks.
-        if self.synced:
+        if self._holding:
+            self._held.append(update)
+        elif self.synced:
             self._post(_UPDATE + update)
         return True
 
@@ -351,16 +502,29 @@ class RoomClient:
         backoff = 0.1
         while not self._closing:
             websocket = None
+            renew = False
             try:
-                websocket = await connect(
-                    self.url,
-                    compression=None,
-                    max_size=MAX_FRAME_SIZE,
-                    ping_interval=None,
-                    open_timeout=self.open_timeout,
-                )
-            except (OSError, asyncio.TimeoutError, InvalidHandshake) as error:
-                logger.debug("Connecting to room %s/%s failed: %s", self.kind, self.room_id, error)
+                if self._ask_token:
+                    self._token = await self._new_token()
+                    self._ask_token = False
+            except RoomError as error:
+                # The token provider said no.
+                self._fail(error)
+            except Exception as error:
+                logger.warning("No token for room %s/%s: %s", self.kind, self.room_id, error)
+                self.last_error = ("token", str(error))
+            else:
+                try:
+                    websocket = await connect(
+                        room_url(self.base_url, self.kind, self.room_id, self._token),
+                        additional_headers=self.headers,
+                        compression=None,
+                        max_size=MAX_FRAME_SIZE,
+                        ping_interval=None,
+                        open_timeout=self.open_timeout,
+                    )
+                except (OSError, asyncio.TimeoutError, InvalidHandshake) as error:
+                    logger.debug("Connecting to room %s/%s failed: %s", self.kind, self.room_id, error)
             if websocket is not None:
                 self._websocket = websocket
                 self.connection_count += 1
@@ -377,16 +541,35 @@ class RoomClient:
                     await websocket.close()
                 if was_synced:
                     backoff = 0.1
-                code = websocket.close_code
-                if code in FATAL_CLOSE_CODES and self._fatal is None:
-                    self._fail(RoomRefused(code, websocket.close_reason or ""))
+                code, reason = websocket.close_code, websocket.close_reason or ""
+                if code is not None and not self._closing:
+                    self.last_close = (code, reason)
+                if self._fatal is None and code in RENEWABLE_CLOSE_CODES and self._token_provider is not None:
+                    if self._token_renewed:
+                        # The token asked for after a refusal is refused too.
+                        self._fail(RoomRefused(code, reason))
+                    else:
+                        self._token_renewed = self._ask_token = renew = True
+                elif self._fatal is None and code in FATAL_CLOSE_CODES:
+                    self._fail(RoomRefused(code, reason))
             if self._fatal is not None or self._closing:
                 return
+            if renew:
+                # Once, at once, with a new token.
+                continue
             if not self.reconnect:
                 self._fail(RoomError("Connection lost"))
                 return
             await asyncio.sleep(backoff * (0.5 + random.random()))
             backoff = min(backoff * 2, self.max_backoff)
+
+    async def _new_token(self) -> str:
+        token = self._token_provider()
+        if inspect.isawaitable(token):
+            token = await token
+        if not isinstance(token, str) or not token:
+            raise RoomError(f"The token provider of room {self.kind}/{self.room_id} gave no token")
+        return token
 
     def _fail(self, error: BaseException) -> None:
         self._fatal = error
@@ -466,10 +649,11 @@ class RoomClient:
             # What was written here while disconnected, in one update.
             self._outbox.put_nowait(_UPDATE + self.doc.export(ExportMode.Updates(server_version)))
         self.synced = True
+        self._token_renewed = False
         self._outbox.put_nowait(_PRESENCE_REQUEST)
         if self._presence_value is not None:
-            self._presence_value["at"] = int(time.time() * 1000)
-            self.presence.set(self.peer_id, self._presence_value)
+            self._presence_value["at"] = _now_ms()
+            self._write_presence(self._presence_value)
         self._synced_event.set()
         if self._ready is not None and not self._ready.done():
             self._ready.set_result(None)

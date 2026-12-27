@@ -87,7 +87,10 @@ _connection_ids = itertools.count(1)
 
 
 class ConnectionRefused(Exception):
-    """The connection was not admitted; its socket has been closed with `code`."""
+    """The connection was not admitted; its socket has been closed with `code`.
+
+    An admission callback raises it to choose the close code and reason.
+    """
 
     def __init__(self, code: int, reason: str, error: Optional[str] = None):
         super().__init__(f"{code} {reason}")
@@ -119,7 +122,9 @@ class AdmissionRequest:
     user: Any = None
 
 
-# Returns the access level, `update` or `view`, or None to refuse.
+# Returns the access level, `update` or `view`, or None to refuse (4003). To
+# refuse with another close code it raises `ConnectionRefused(code, reason)`:
+# 4009 while the room is open elsewhere, which clients retry.
 Admit = Callable[[AdmissionRequest], Awaitable[Optional[str]]]
 
 
@@ -470,7 +475,7 @@ class RoomServer:
     def live_rooms(self) -> List[Room]:
         return list(self.rooms.values())
 
-    async def open_room(self, kind: str, room_id: str, *, always_on: bool = False) -> Room:
+    async def open_room(self, kind: str, room_id: str) -> Room:
         """The live room, loaded if it is not in memory.
 
         Cold load: the stored snapshot if there is one, else the stored
@@ -500,12 +505,34 @@ class RoomServer:
                     self._room_emptied(room)
             else:
                 room = await asyncio.shield(opening)
-        if always_on:
-            room.always_on = True
-            if room._evict_handle is not None:
-                room._evict_handle.cancel()
-                room._evict_handle = None
         return room
+
+    async def pin_room(self, kind: str, room_id: str) -> Room:
+        """Keep a room in memory, loaded if it is not, while nobody is
+        connected to it: for a host that works on the room itself (a kernel
+        writing a notebook's outputs). Its `always_on` is True until
+        `unpin_room`. Raises what `open_room` raises.
+        """
+        room = await self.open_room(kind, room_id)
+        room.always_on = True
+        if room._evict_handle is not None:
+            room._evict_handle.cancel()
+            room._evict_handle = None
+        return room
+
+    def unpin_room(self, kind: str, room_id: str) -> bool:
+        """Let a pinned room go: with nobody connected it is saved at once
+        and leaves memory after the idle timeout, like any room that empties.
+        False when the room is not in memory.
+        """
+        room = self.rooms.get((kind, room_id))
+        if room is None:
+            return False
+        if room.always_on:
+            room.always_on = False
+            if not room.connections:
+                self._room_emptied(room)
+        return True
 
     async def _load(self, kind: str, room_id: str) -> Room:
         handler = self.handlers[kind]
@@ -711,7 +738,11 @@ class RoomServer:
         if self.require_token and not token:
             await self._refuse(send, close, CLOSE_NO_TOKEN, "no token")
         request = AdmissionRequest(kind=kind, room_id=room_id, token=token, context=context)
-        access = await self._access(request)
+        try:
+            access = await self._access(request)
+        except ConnectionRefused as refusal:
+            # The admission callback's own close code and reason.
+            await self._refuse(send, close, refusal.code, refusal.reason, refusal.error)
         if access is None:
             await self._refuse(send, close, CLOSE_REFUSED, "refused")
         while True:
@@ -865,13 +896,18 @@ class RoomServer:
 
         Its access level is updated, and told to the client with a WELCOME
         frame when it changed; when it is refused now, the connection is
-        closed with 4003. Returns the access level, None when refused.
+        closed with 4003, or with the code the callback raised. Returns the
+        access level, None when refused.
         """
         if connection.closed:
             return None
         request = connection.request
         request.user = None
-        access = await self._access(request)
+        try:
+            access = await self._access(request)
+        except ConnectionRefused as refusal:
+            await self.close_connection(connection, refusal.code, refusal.reason)
+            return None
         if access is None:
             await self.close_connection(connection, CLOSE_REFUSED, "access revoked")
             return None

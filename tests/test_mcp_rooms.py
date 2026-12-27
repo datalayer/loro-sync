@@ -283,6 +283,25 @@ async def test_stopping_the_host_closes_the_rooms(room_server):
     assert room_server.connections() == [] and len(rooms.sessions) == 0
 
 
+async def test_a_room_open_elsewhere_says_so(room_server):
+    from loro_sync.rooms import ConnectionRefused
+
+    async def elsewhere(request):
+        raise ConnectionRefused(4009, "open elsewhere")
+
+    room_server.admit = elsewhere
+    door = Door(room_server.port)
+    host = Host(Rooms(locator=door.locator(), open_timeout=0.4))
+    try:
+        with pytest.raises(ToolError, match="open in another mode"):
+            await host.call("notebook_read", room_id="e1")
+        # Free again: the next call opens it.
+        room_server.admit = admit
+        assert (await host.call("notebook_read", room_id="e1"))["total_cells"] == 0
+    finally:
+        await host.rooms.sessions.close()
+
+
 async def test_an_unknown_kind_and_a_nameless_room_are_refused():
     sessions = RoomSessions(DirectLocator("ws://localhost:1"))
     with pytest.raises(RoomUnavailable, match="No kind of room"):
@@ -343,6 +362,10 @@ def test_the_entry_points_are_the_four_extensions(monkeypatch):
     points = project["entry-points"]["reactor.mcp.extensions"]
     assert sorted(points) == ["loro-sync-decks", "loro-sync-documents", "loro-sync-notebooks", "loro-sync-spreadsheets"]
 
+    # Whatever another distribution of this environment configures is not read.
+    from importlib import metadata
+
+    monkeypatch.setattr(metadata, "entry_points", lambda group=None: [])
     monkeypatch.delenv("LORO_SYNC_DOOR_URL", raising=False)
     monkeypatch.setenv("LORO_SYNC_WEBSOCKET_URL", "ws://rooms.test:7")
     extension_module.discover_rooms.cache_clear()

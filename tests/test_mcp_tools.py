@@ -13,9 +13,15 @@ pytest.importorskip("reactor_mcp_server")
 from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 from reactor_mcp_server import build_host, parse_selection  # noqa: E402
 
-from loro_sync import DocumentModel, MemoryStore, NotebookModel, RoomClient, RoomServer  # noqa: E402
-from loro_sync.kinds.deck import DeckModel  # noqa: E402
-from loro_sync.kinds.spreadsheet import SpreadsheetModel  # noqa: E402
+from loro_sync import (  # noqa: E402
+    DeckModel,
+    DocumentModel,
+    MemoryStore,
+    NotebookModel,
+    RoomClient,
+    RoomServer,
+    SpreadsheetModel,
+)
 from loro_sync.mcp import Caller, DirectLocator, Rooms, extensions  # noqa: E402
 from loro_sync.rooms import serve_websockets  # noqa: E402
 
@@ -336,6 +342,59 @@ async def test_spreadsheet_tools_edit_what_a_second_client_sees(served):
 
         assert "No sheet 'Nope'" in await refused(served, "spreadsheet_read_range", room_id="s1", sheet="Nope")
         assert "not a column" in await refused(served, "spreadsheet_insert_columns", room_id="s1", column="7")
+
+
+async def test_a_tool_that_fails_midway_changes_nothing(served):
+    async with served.client("spreadsheet", "f1") as other:
+        other.write_meta()
+        workbook = SpreadsheetModel(other.doc)
+        workbook.seed()
+        await other.flush()
+        await until_async(lambda: listed(served, "f1"))
+        await served.call("spreadsheet_set_cells", room_id="f1", rows=[["kept", 1]])
+        await until(lambda: workbook.used_range() == "A1:B1")
+        states = []
+        subscription = other.doc.subscribe_root(
+            lambda event: states.append(workbook.read_range(None, "A1:B2"))
+        )
+
+        # The first cells are written before the bad one is met.
+        message = await refused(
+            served, "spreadsheet_set_cells", room_id="f1", rows=[["changed", 2], ["more", {"not": "a value"}]]
+        )
+        assert "is not a cell value" in message
+        (session,) = served.rooms.sessions._sessions.values()
+        assert session.model.read_range(None, "A1:B2") == [["kept", 1], [None, None]]
+        await session.client.flush()
+        await until(lambda: other.doc.oplog_vv == session.client.doc.oplog_vv)
+        assert workbook.read_range(None, "A1:B2") == [["kept", 1], [None, None]]
+        # Whatever the peer was told, it never held the half-written cells.
+        assert all(state == [["kept", 1], [None, None]] for state in states)
+
+        # And the room goes on.
+        await served.call("spreadsheet_set_cells", room_id="f1", rows=[["after"]], top_left="A2")
+        await until(lambda: workbook.get_cell(None, "A2") == "after")
+        subscription.unsubscribe()
+
+    # A failure after an edit of a document's tree.
+    from loro_sync.mcp import DocumentsExtension
+
+    documents = DocumentsExtension(served.rooms)
+    with pytest.raises(ToolError, match="halfway"):
+        async with documents.write("f2") as session:
+            session.model.append_block({"type": "paragraph", "children": []})
+            raise ValueError("halfway")
+    assert (await served.call("document_read", room_id="f2"))["total_blocks"] == 1
+    room = served.server.get_room("document", "f2")
+    await until(lambda: room.doc.oplog_vv == session.client.doc.oplog_vv)
+    assert len(DocumentModel(room.doc)) == 1
+
+
+async def listed(served, room_id):
+    try:
+        return await served.call("spreadsheet_list_sheets", room_id=room_id)
+    except ToolError:
+        return None
 
 
 # -- read-only rooms, presence, sessions

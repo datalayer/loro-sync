@@ -40,12 +40,37 @@ access from `WELCOME` and sends no update.
 | Code | Meaning | Client |
 | --- | --- | --- |
 | `4001` | No token | Stops. |
-| `4003` | Refused (also sent after `ERROR kind_mismatch`) | Stops. |
+| `4003` | Refused: the token is unknown or expired, access was revoked (also sent after `ERROR kind_mismatch`) | Renews its token once and retries, when it can; else stops. |
 | `4004` | Unknown kind | Stops. |
+| `4009` | Open elsewhere: the room cannot be joined while another one that excludes it is open (a notebook open in another collaboration mode) | Reconnects with backoff until the other room empties. |
+| `1008` | The token expired or was revoked while connected | Renews its token once and retries, when it can; else reconnects with the token it has, which the server then refuses (`4003`). |
 | `1001` | Server shutting down | Reconnects with backoff. |
 | `1012` | Room evicted or restarting | Reconnects. |
 | `1013` | Connection too slow for the room | Reconnects. |
 | other | Network loss | Reconnects with backoff. |
+
+The server itself closes with `4001`, `4003`, `4004`, `1001`, `1012` and
+`1013`. `1008` and `4009` are a host's: it closes a live connection with
+`RoomServer.close_connection(connection, code, reason)`, and refuses a new
+one by raising `ConnectionRefused(code, reason)` from its admission callback
+(the Node relay: from `authorize`).
+
+### Token renewal
+
+A room token usually lives an hour. A client is given either a token or
+what gives one (a function in TypeScript, a callable in Python):
+
+- A token: sent at every connection. `4003` is final.
+- What gives one: asked before the first connection; the token is kept and
+  sent again at every reconnection, so a restart (`1012`) or a network loss
+  costs no call. On `1008` or `4003` it is asked again, once, and the client
+  reconnects at once with the new token. If that connection is closed with
+  `1008` or `4003` before it synced, the client stops and tells the error.
+  Once it synced, the next refusal renews again.
+
+Both clients keep the code and reason the last connection ended with
+(`room.lastClose`, `client.last_close`), so a host can tell a restart from a
+refusal or from a room open elsewhere.
 
 ## Kind and `meta`
 
@@ -82,3 +107,10 @@ the value:
 An entry expires 30 seconds after it was last published. A client publishes
 its state again every 10 seconds, withdraws it when it leaves, and the
 server removes the entries of a connection that closed.
+
+The store is last-writer-wins on a millisecond clock: of two writes of one
+key in the same millisecond, the others keep the first. Both clients take
+care of it: a write that follows another in the same millisecond waits for
+the next one, a later value replaces the one waiting, and a lone write is
+published at once. The last value written is always the one the others end
+with.

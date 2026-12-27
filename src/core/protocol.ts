@@ -43,12 +43,24 @@ export const CloseCode = {
   ROOM_RESTART: 1012,
   /** This connection could not keep up with the room: reconnect. */
   TRY_AGAIN: 1013,
+  /**
+   * The token expired or was revoked while connected: a token given as a
+   * function is asked again, once; a token given as a string reconnects with
+   * it and is refused (4003).
+   */
+  TOKEN_EXPIRED: 1008,
   /** No token: final. */
   NO_TOKEN: 4001,
-  /** Refused: final. */
+  /** Refused: final, unless the token is a function, which is asked again, once. */
   REFUSED: 4003,
   /** Unknown kind: final. */
   UNKNOWN_KIND: 4004,
+  /**
+   * The room is open elsewhere in a way that excludes this one (a notebook
+   * open in another collaboration mode): reconnect, with backoff, until the
+   * other room empties.
+   */
+  OPEN_ELSEWHERE: 4009,
 } as const;
 
 /** The close codes after which a client does not reconnect. */
@@ -56,12 +68,24 @@ export function isFatalCloseCode(code: number | undefined): boolean {
   return code === CloseCode.NO_TOKEN || code === CloseCode.REFUSED || code === CloseCode.UNKNOWN_KIND;
 }
 
+/** The close codes after which a token that can be renewed is asked again, once. */
+export function isRenewableCloseCode(code: number | undefined): boolean {
+  return code === CloseCode.TOKEN_EXPIRED || code === CloseCode.REFUSED;
+}
+
 /** What a connection may do: `update` edits the room, `view` reads it. */
 export type Access = 'update' | 'view';
 
 export type Welcome = { access: Access; kind: string };
 
-export type ErrorCode = 'read_only' | 'kind_mismatch' | 'invalid';
+export type ErrorCode =
+  | 'read_only'
+  | 'kind_mismatch'
+  | 'invalid'
+  /** Told by the room itself, from a close code: 4001, 4003 (or 1008 twice), 4009. */
+  | 'no_token'
+  | 'refused'
+  | 'open_elsewhere';
 
 export type ProtocolError = { code: ErrorCode | string; message: string };
 

@@ -10,7 +10,7 @@ const room = joinRoom({
   url: 'wss://example.org/api/sync',   // the room is at <url>/<kind>/<id>
   kind: 'spreadsheet',                  // 'document' | 'deck' | 'spreadsheet' | 'notebook'
   id: 'workbook-1',
-  token: () => fetchToken(),            // a string, or a function called at every connection
+  token: () => fetchToken(),            // a string, or a function asked when a token is needed
   user: { id: 'u-1', name: 'Ada', color: '#8250df', avatarUrl: '…' },
 });
 
@@ -27,7 +27,7 @@ room.close();
 | `url` | `string` | The server's base URL. |
 | `kind` | `Kind` | |
 | `id` | `string` | |
-| `token` | `string \| (() => string \| Promise<string>)` | Sent as `?token=`. A function is called at each connection, so a token is renewed on reconnect. |
+| `token` | `string \| (() => string \| Promise<string>)` | Sent as `?token=`. A string is sent at every connection, and a refusal is final. A function is a token that can be renewed: see [Tokens](#tokens). |
 | `user` | `{id, name, color, avatarUrl?}` | Who the local peer is, for presence. |
 | `doc` | `LoroDoc` | A document to sync instead of a new one, for example one loaded from a local cache. The server then sends only what it misses. |
 | `readOnly` | `boolean` | What the host already knows. The server's `WELCOME` has the last word. |
@@ -52,6 +52,7 @@ room.close();
 | `status` | `'connecting' \| 'connected' \| 'disconnected' \| 'closed'` |
 | `synced: boolean` | The room holds what the server holds, and the server what the room holds. |
 | `readOnly: boolean` | The server refuses this connection's updates: disable editing. |
+| `lastClose: {code, reason} \| null` | How the last connection ended: why the room is reconnecting or why it stopped. See the [close codes](PROTOCOL.md#close-codes). |
 | `stats` | Frames and bytes sent and received, snapshots and updates counted. |
 | `on(event, listener): () => void` | Events: `status`, `synced`, `readOnly`, `error` (`{code, message, fatal}`). Returns the unsubscribe function. |
 | `whenSynced(): Promise<void>` | Resolves at the next `synced` (at once when synced); rejects when the room stops first. |
@@ -60,9 +61,32 @@ room.close();
 
 The room reconnects by itself with exponential backoff, on a lost network,
 on a connection that went silent (no frame for two ping intervals) and on
-the close codes `1001`, `1012`, `1013`. It stops (`status: 'closed'`, an
-`error` with `fatal: true`) on `4001` (`no_token`), `4003` (`refused`),
-`4004` and on a `kind_mismatch`.
+the close codes `1001`, `1012`, `1013` and `4009`. It stops
+(`status: 'closed'`, an `error` with `fatal: true`) on `4001` (`no_token`),
+`4003` (`refused`), `4004` and on a `kind_mismatch`.
+
+While a room is open elsewhere (`4009`) it keeps trying: each refusal is an
+`error` `{code: 'open_elsewhere', fatal: false}` and `lastClose.code` is
+`4009`, so a page can say "open in another mode, retrying"; the room syncs
+once the other one empties.
+
+## Tokens
+
+```ts
+joinRoom({ ..., token: 'a-token' });                 // sent at every connection
+joinRoom({ ..., token: () => askTheDoorForAToken() }); // renewed when refused
+```
+
+A function is asked before the first connection. Its token is kept and sent
+again at each reconnection: a restart or a lost network asks nothing. When
+the server closes with `1008` (the token expired or was revoked) or `4003`
+(refused), the function is asked again, once, and the room reconnects at
+once with the new token. If that connection is refused too, the room stops
+with the `refused` error; once it synced, a later refusal renews again. A
+function that throws is retried with the reconnection backoff.
+
+So a function that asks a door costs one call per hour of a token's life,
+not one per reconnection, and need not cache anything itself.
 
 ## Seeding
 
@@ -90,11 +114,13 @@ const off = room.presence.subscribe(() => render(room.presence.peers()));
 
 | Member | |
 | --- | --- |
-| `setLocal({selection?, focused?})` | Say where the local peer is. Cheap to call on every move: published at most once per `presenceThrottleMs`, the last value always going out. |
+| `setLocal({selection?, focused?})` | Say where the local peer is. Cheap to call on every move: a lone call is published at once, then at most once per `presenceThrottleMs` and never twice in one millisecond; of several calls in a row the last value always goes out. |
 | `setUser(user)`, `getUser()` | |
 | `local()` | The local state as last set. |
-| `peers(): Collaborator[]` | The others, one entry per user. The local user is never in it. The same array until presence changes. |
+| `peers(): Collaborator[]` | The others, one entry per user id: one avatar per person. The local user is never in it, nor through another of its tabs. The same array until presence changes. |
+| `ownPeers(): PeerPresence[]` | The local user's other connections (another tab, another device), one entry per peer with its selection. The same array until presence changes. |
 | `states(): Map<peerId, PresenceState>` | Every published state by peer, the local one included. |
+| `flush()`, `leave()` | Publish now; withdraw the local state. |
 | `subscribe(listener): () => void` | Told `{added, updated, removed, local}` at each change. |
 
 ```ts
@@ -106,6 +132,24 @@ type Collaborator<S> = {
   peers: { peerId: string; selection: S | null; focused: boolean; at: number }[];
 };
 ```
+
+### The same person in two tabs
+
+Presence is kept per peer (a tab, a device) and shown per person:
+
+- `peers()` and `useCollaborators` group the peers by `user.id`. Somebody
+  with two tabs open is one collaborator, with `peerIds` and `peers` for
+  each tab; its `selection` is the focused tab's, or else the one published
+  last.
+- The local user is not a collaborator of itself: its other tabs are left
+  out of `peers()`, so two tabs of one person show no avatar to each other.
+- Those tabs are `ownPeers()` (`useOwnPeers`): one entry per peer, with its
+  selection. An editor draws a caret per peer from `states()` or from
+  `peers()[i].peers` plus `ownPeers()`, so the other tab's caret is drawn
+  though it has no avatar. The Lexical binding does.
+
+In Python, `RoomClient.peers()` is the per-peer view: every other
+connection by peer id, another connection of the same user included.
 
 The package ships no avatar UI. Give the collaborators to the `Collaborators`
 component of `@datalayer/primer-addons`:
@@ -123,15 +167,16 @@ component of `@datalayer/primer-addons`:
 
 | Hook | |
 | --- | --- |
-| `useRoom(options \| null)` | Joins for as long as the component is mounted and `url`, `kind`, `id` stay the same. Returns `{room, status, synced, readOnly, error}` and re-renders when they change. |
+| `useRoom(options \| null)` | Joins for as long as the component is mounted and `url`, `kind`, `id` stay the same. Returns `{room, status, synced, readOnly, error, lastClose}` and re-renders when they change. `error` is the last one told, cleared at the next sync. |
 | `useRoomState(room)` | The same state, for a room the host owns. |
-| `useCollaborators(room)` | `room.presence.peers()`, re-rendering when presence changes. |
+| `useCollaborators(room)` | `room.presence.peers()`: one entry per user id, the local user left out. Re-renders when presence changes. |
+| `useOwnPeers(room)` | `room.presence.ownPeers()`: the local user's other tabs. |
 | `usePresence(room)` | `{peers, setLocal, getLocal}`. |
 
 ## Protocol helpers
 
 Also exported by the root: `KINDS`, `isKind`, `readMeta`, `writeMeta`,
-`MessageType`, `CloseCode`, `isFatalCloseCode`, `encodeFrame`, `decodeFrame`,
+`MessageType`, `CloseCode`, `isFatalCloseCode`, `isRenewableCloseCode`, `encodeFrame`, `decodeFrame`,
 `encodeError`, `decodeError`, `encodeWelcome`, `decodeWelcome`,
 `isEmptyVersion`, `roomUrl`, `parseRoomPath`, `bytesToBase64`,
 `base64ToBytes`, the `Presence` class, and the container names
@@ -155,6 +200,10 @@ server.url;                       // ws://localhost:<port>
 server.relay.getRoom('deck', 'd1');
 await server.close();
 ```
+
+`authorize` returns `{readOnly?}` to admit, `false` to refuse with `4003`,
+or throws `new ConnectionRefused(code, reason)` (from the same module) to
+close with a code of its choice, `4009` for a room open elsewhere.
 
 `new Relay(options).handleConnection(ws, request)` plugs it into an existing
 `ws` server.

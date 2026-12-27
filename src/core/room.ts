@@ -28,14 +28,24 @@ import {
   decodeFrame,
   decodeWelcome,
   isFatalCloseCode,
+  isRenewableCloseCode,
   encodeFrame,
   roomUrl,
 } from './protocol';
 
 export type RoomStatus = 'connecting' | 'connected' | 'disconnected' | 'closed';
 
-/** A token, or what gives one: called again at each reconnect, so a token that expired meanwhile is renewed. */
+/**
+ * A token, or what gives one. A string is sent at every connection, and a
+ * refusal (4003) is final. A function is a token that can be renewed: it is
+ * called before the first connection, its token is kept for the
+ * reconnections, and it is called again, once, when the server closes with
+ * 1008 or 4003; the room then retries at once, and a second refusal is final.
+ */
 export type TokenSource = string | (() => string | Promise<string>);
+
+/** How a connection ended: the WebSocket close code and reason. */
+export type RoomClose = { code: number; reason: string };
 
 export type RoomError = ProtocolError & {
   /** True when the room stopped and will not reconnect. */
@@ -77,7 +87,7 @@ export type JoinRoomOptions<K extends Kind = Kind> = {
   url: string;
   kind: K;
   id: string;
-  /** Sent as `?token=`. A function is called at every connection. */
+  /** Sent as `?token=`. A function is asked for a token when one is needed: see `TokenSource`. */
   token?: TokenSource;
   /** Who the local peer is, for presence. */
   user: PresenceUser;
@@ -126,6 +136,12 @@ export interface Room<K extends Kind = Kind> {
   readonly synced: boolean;
   /** True when the server refuses this connection's updates: editors disable editing. */
   readonly readOnly: boolean;
+  /**
+   * How the last connection ended, null while none did: why the room is
+   * reconnecting (1012 a restart, 4009 open elsewhere...) or why it stopped
+   * (4003 refused).
+   */
+  readonly lastClose: RoomClose | null;
   readonly stats: Readonly<RoomStats>;
   on<E extends keyof RoomEvents>(event: E, listener: (value: RoomEvents[E]) => void): () => void;
   /** Resolves at the next `synced`, at once when already synced; rejects when the room stops first. */
@@ -183,6 +199,14 @@ class RoomImpl<K extends Kind> implements Room<K> {
   private _status: RoomStatus = 'disconnected';
   private _synced = false;
   private _readOnly: boolean;
+  private _lastClose: RoomClose | null = null;
+
+  /** The token in use, when `options.token` is a function. */
+  private token: string | undefined;
+  /** Whether the function is to be asked before the next connection. */
+  private askToken = true;
+  /** Whether it was already asked again since the last sync. */
+  private tokenRenewed = false;
 
   private readonly options: JoinRoomOptions<K>;
   private socket: WebSocketLike | null = null;
@@ -279,6 +303,10 @@ class RoomImpl<K extends Kind> implements Room<K> {
     return this._readOnly;
   }
 
+  get lastClose(): RoomClose | null {
+    return this._lastClose;
+  }
+
   on<E extends keyof RoomEvents>(event: E, listener: (value: RoomEvents[E]) => void): () => void {
     const set = this.listeners[event] as Set<(value: RoomEvents[E]) => void>;
     set.add(listener);
@@ -368,7 +396,19 @@ class RoomImpl<K extends Kind> implements Room<K> {
     let token: string | undefined;
     try {
       const source = this.options.token;
-      token = typeof source === 'function' ? await source() : source;
+      if (typeof source === 'function') {
+        if (this.askToken) {
+          const fresh = await source();
+          if (generation !== this.generation || !this.wanted) {
+            return;
+          }
+          this.token = fresh;
+          this.askToken = false;
+        }
+        token = this.token;
+      } else {
+        token = source;
+      }
     } catch (error) {
       if (generation !== this.generation || !this.wanted) {
         return;
@@ -442,8 +482,26 @@ class RoomImpl<K extends Kind> implements Room<K> {
       this.setSynced(false);
       this.presence.reset();
       const code = event?.code;
+      if (typeof code === 'number') {
+        this._lastClose = { code, reason: event?.reason ?? '' };
+      }
       if (code === CloseCode.UNKNOWN_KIND) {
         this.fail({ code: 'kind_mismatch', message: `The server does not know the kind "${this.kind}".` });
+        return;
+      }
+      if (isRenewableCloseCode(code) && typeof this.options.token === 'function') {
+        if (this.tokenRenewed) {
+          // The token asked for after a refusal is refused too.
+          this.fail({ code: 'refused', message: event?.reason || 'The server refused the connection.' });
+          return;
+        }
+        // The token expired or was revoked: once, at once, with a new one.
+        this.tokenRenewed = true;
+        this.askToken = true;
+        this.setStatus('disconnected');
+        if (this.wanted) {
+          this.open();
+        }
         return;
       }
       if (isFatalCloseCode(code)) {
@@ -453,8 +511,17 @@ class RoomImpl<K extends Kind> implements Room<K> {
         });
         return;
       }
+      if (code === CloseCode.OPEN_ELSEWHERE) {
+        // Not final: the room is joined once the other one empties.
+        this.emit('error', {
+          code: 'open_elsewhere',
+          message: event?.reason || 'The room is open elsewhere.',
+          fatal: false,
+        });
+      }
       // Anything else reconnects: a lost network, a server shutdown (1001),
-      // a room evicted or restarting (1012), a connection too slow (1013).
+      // a room evicted or restarting (1012), a connection too slow (1013),
+      // a room open elsewhere (4009), an expired token given as a string (1008).
       this.setStatus('disconnected');
       if (this.wanted) {
         this.scheduleReconnect();
@@ -549,6 +616,7 @@ class RoomImpl<K extends Kind> implements Room<K> {
     this.pending = [];
     this.sentVersion = this.doc.oplogVersion();
     this.failures = 0;
+    this.tokenRenewed = false;
     this.setSynced(true);
     // A room nobody seeded (a deck, a spreadsheet: their clients own the
     // schema) is told its kind by the first peer that may write.

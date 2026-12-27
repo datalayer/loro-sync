@@ -33,7 +33,7 @@ const room = joinRoom({
   url: 'ws://localhost:3002',
   kind: 'spreadsheet',            // 'document' | 'deck' | 'spreadsheet' | 'notebook'
   id: 'workbook-1',
-  token: () => fetchToken(),
+  token: () => fetchToken(),      // asked when a token is needed, again once when it is refused
   user: { id: 'u-1', name: 'Ada', color: '#8250df' },
 });
 
@@ -57,7 +57,7 @@ The room is at `<url>/<kind>/<id>?token=<token>`. See [Rooms](docs/ROOMS.md).
 | `@datalayer/loro-sync` | Rooms, presence, protocol, kinds | `loro-crdt` |
 | `@datalayer/loro-sync/lexical` | A Lexical editor over a document room | Lexical, React |
 | `@datalayer/loro-sync/notebook` | A notebook model over a notebook room | `loro-crdt` |
-| `@datalayer/loro-sync/react` | `useRoom`, `usePresence`, `useCollaborators` | React |
+| `@datalayer/loro-sync/react` | `useRoom`, `useRoomState`, `usePresence`, `useCollaborators`, `useOwnPeers` | React |
 | `@datalayer/loro-sync/server` | A Node relay for development and tests | Node, `ws` |
 
 The root imports neither Lexical, nor React, nor Node.
@@ -119,7 +119,7 @@ vector and receives only what it misses. See [Protocol](docs/PROTOCOL.md).
 Each peer publishes `{user, kind, selection, focused, at}`. `selection`
 depends on the kind: two points in a document, a zone in a spreadsheet, a
 slide in a deck, a cell in a notebook. `room.presence.peers()` gives the
-others, one entry per user, for the `Collaborators` component of
+others, one entry per user (the local user left out, whatever its tabs), for the `Collaborators` component of
 `@datalayer/primer-addons`. See [Rooms](docs/ROOMS.md#presence).
 
 ## Python
@@ -130,8 +130,19 @@ loro-sync-ws-server --host localhost --port 3002 --store .loro-sync
 
 serves every kind at `ws://localhost:3002/<kind>/<id>` and keeps rooms in
 `.loro-sync/<kind>/<id>.loro`. The package also has the room server as a
-library (`RoomServer`), an asyncio client (`RoomClient`) and models for
-documents and notebooks. See [Python](docs/PYTHON.md).
+library (`RoomServer`), an asyncio client (`RoomClient`), a model for each
+kind (`DocumentModel`, `DeckModel`, `SpreadsheetModel`, `NotebookModel`) and
+an MCP server whose tools edit rooms with the people in them
+(`loro-sync-mcp-server`). See [Python](docs/PYTHON.md) and [MCP](docs/MCP.md).
+
+```python
+from loro_sync import NotebookModel, RoomClient
+
+async with RoomClient("ws://localhost:3002", "notebook", "nb-1") as client:
+    notebook = NotebookModel(client.doc)
+    notebook.add_code_cell("print('hello')")
+    await client.flush()
+```
 
 ## Playground
 

@@ -9,6 +9,7 @@
  */
 
 export {
+  ConnectionRefused,
   Relay,
   RelayRoom,
   startRelayServer,

@@ -37,7 +37,7 @@ loro-sync-mcp-server --transport stdio --websocket-url ws://localhost:3002
 | Option | Default | |
 | --- | --- | --- |
 | `--transport` | `streamable-http` | or `stdio` |
-| `--host`, `--port`, `--path` | `localhost`, `3001`, `/mcp` | where the HTTP transport listens |
+| `--host`, `--port`, `--path` | `0.0.0.0`, `3001`, `/mcp` | where the HTTP transport listens |
 | `--websocket-url` | `ws://localhost:3002` | where the rooms are served (`LORO_SYNC_WEBSOCKET_URL`) |
 | `--token` | none | the token sent to the room server for every caller (`LORO_SYNC_TOKEN`) |
 | `--door-url` | none | rooms are behind a door, see below (`LORO_SYNC_DOOR_URL`); not with `--websocket-url` or `--token` |
@@ -69,6 +69,12 @@ a socket: each joins with their own access.
 
 A room the caller may only view answers its read tools, and refuses its write
 tools with an error that says so; nothing is changed.
+
+A write tool changes the room entirely or not at all. One that fails after
+its first edit (the third row of a block of cells holds something that is
+not a value) leaves the room as it was: its edits are undone before anything
+is sent, and travel with what undoes them in one update, so nobody ever
+holds half of a call.
 
 A deck or a spreadsheet nobody opened yet is empty, and its tools say so
 instead of writing into it: the editor seeds a room from the saved file, and
@@ -113,7 +119,8 @@ closes:
 | --- | --- |
 | `1012`, `1013` (the room restarts, try again) | the client reconnects with the same token |
 | `4003` (the token is refused: its hour is over) | the next call asks the door for a new token |
-| `1008` (policy) | the next call asks the door again, after waiting a few seconds for the reconnection |
+| `1008` (the token expired or was revoked) | the client reconnects with its token, the room refuses it (`4003`), and the next call asks the door for a new one |
+| `4009` (open elsewhere) | the client keeps trying; a call that finds the room still closed is refused with "open in another mode" |
 | `4001`, `4004` (no token, no such kind) | final: the call is refused |
 
 ### In another host

@@ -20,8 +20,28 @@ of the room `ws://localhost:3002/<kind>/<id>`:
 | Deck, Spreadsheet | The raw room: the document as JSON and the presence, and a field to publish a selection |
 
 The address bar sets it up: `?room=<id>`, `?ws=<base url>`, `?panes=1` (open
-the page twice instead), `#notebook` for the tab. `?mcp=<url>` shows the MCP
-tools menu on the document tab; start that server with `npm run server:py:mcp`.
+the page twice instead), `#notebook` for the tab.
+
+### The MCP tools menu
+
+```bash
+pip install -e ".[mcp]"
+npm run server:py:mcp       # loro-sync-mcp-server on http://localhost:3001/mcp, rooms at ws://localhost:3002
+```
+
+Open the playground with `?mcp` (`http://localhost:3000/?mcp#document`): each
+tab gets a menu of the [MCP server](MCP.md)'s tools for its kind. The menu
+connects to `http://localhost:3001/mcp?only=<toolset>` (`documents`,
+`notebooks-sync`, `decks`, `spreadsheets`), lists the tools, and calls the
+chosen one with `room_id` set to the playground's room. Required arguments
+are asked; optional ones are left out, so an insert without `index` appends.
+The result shown is the call's `structuredContent.result`, or the tool's
+message when it failed (`isError`). The server joins the room as a peer:
+what a tool writes shows in both panes, with the agent in the room's
+presence. `?mcp=http://host:port/mcp` points the menu at another server.
+
+A deck or a spreadsheet room is empty until its editor seeds it, and the
+playground's inspector does not: their tools answer that the room is empty.
 
 ## Scripts
 
@@ -31,6 +51,7 @@ tools menu on the document tab; start that server with `npm run server:py:mcp`.
 | `npm run dev:node` | Node relay and Vite |
 | `npm run server:py` | `loro-sync-ws-server --host localhost --port 3002 --store .loro-sync` |
 | `npm run server:node` | The Node relay on 3002 |
+| `npm run server:py:mcp` | `loro-sync-mcp-server` on 3001, for the MCP tools menu |
 | `npm run vite` | The playground alone |
 | `npm run test:js` | vitest (core, relay, notebook, Lexical binding, costs) then jest |
 | `npm run test:py` | pytest |

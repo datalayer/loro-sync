@@ -9,7 +9,8 @@
  *
  * The address bar sets it up: `?ws=` the server, `?room=` the room id,
  * `?panes=1` a single pane (open the page twice instead), `#notebook` the
- * tab, `?mcp=<url>` the MCP tools menu of the document tab.
+ * tab, `?mcp` the MCP tools menu of the tab's kind (`?mcp=<url>` for a server
+ * elsewhere than http://localhost:3001/mcp).
  */
 
 import type { JSX } from 'react';
@@ -44,7 +45,7 @@ export function Playground(): JSX.Element {
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
-  // The MCP server of this package is being replaced: its menu is opt-in.
+  // The menu needs `loro-sync-mcp-server` running: it is asked for.
   const mcp = new URLSearchParams(window.location.search).has('mcp');
 
   return (
@@ -74,9 +75,9 @@ export function Playground(): JSX.Element {
           </UnderlineNav.Item>
         ))}
       </UnderlineNav>
-      {kind === 'document' && mcp && (
+      {mcp && (
         <Box style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <McpToolsMenu room={settings.room} />
+          <McpToolsMenu kind={kind} room={settings.room} />
         </Box>
       )}
       {kind === 'document' && <DocumentExample settings={settings} />}

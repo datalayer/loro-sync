@@ -3,8 +3,13 @@
 
 """Hosts for a `RoomServer`: the `websockets` library, Starlette and Tornado.
 
-Both are thin: they find the room in the URL, hand the socket's send and close
+All are thin: they find the room in the URL, hand the socket's send and close
 to the server, and feed it the frames.
+
+Frames are small and each one matters, so they leave without waiting for
+more bytes (TCP_NODELAY). asyncio sets it on every TCP connection it accepts,
+which covers `websockets` and Starlette under uvicorn (uvloop does the same);
+Tornado does not, so its handler asks for it.
 """
 
 from __future__ import annotations
@@ -133,6 +138,9 @@ def tornado_handler(server: RoomServer):
         room_connection = None
 
         async def open(self, *args: str, **kwargs: str) -> None:
+            # Tornado leaves Nagle's algorithm on: small frames would wait
+            # for the peer's delayed acknowledgement (some 40 ms each).
+            self.set_nodelay(True)
             if len(args) >= 2:
                 kind, room_id = unquote(args[-2]), unquote(args[-1])
             elif "kind" in kwargs and "room_id" in kwargs:

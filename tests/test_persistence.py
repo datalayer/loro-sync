@@ -201,7 +201,7 @@ async def test_the_canonical_format_is_saved_when_the_room_empties(server):
 
 async def test_an_empty_room_is_evicted_after_the_idle_timeout(server):
     a = await joined(server)
-    always_on = await server.open_room("notebook", "n1", always_on=True)
+    always_on = await server.pin_room("notebook", "n1")
     await server.disconnect(a.connection)
     await asyncio.sleep(0.05)
     assert server.get_room("document", "d1") is not None
@@ -215,6 +215,40 @@ async def test_an_empty_room_is_evicted_after_the_idle_timeout(server):
     assert server.get_room("document", "d1") is None
     assert server.get_room("notebook", "n1") is always_on
     assert ("document", "d1") in server.store.snapshots
+
+
+async def test_a_pinned_room_stays_until_it_is_unpinned(server):
+    assert server.unpin_room("notebook", "n1") is False
+    room = await server.pin_room("notebook", "n1")
+    assert room.always_on and await server.pin_room("notebook", "n1") is room
+    NotebookModel(room.doc).add_code_cell("kept")
+    await asyncio.sleep(0.3)
+    assert server.get_room("notebook", "n1") is room
+
+    # Pinning a room that was about to leave keeps it.
+    a = await joined(server)
+    await server.disconnect(a.connection)
+    document = await server.pin_room("document", "d1")
+    await asyncio.sleep(0.3)
+    assert server.get_room("document", "d1") is document
+
+    # Unpinned while somebody is in: it leaves when they do.
+    b = await joined(server)
+    assert server.unpin_room("document", "d1") is True and not document.always_on
+    await asyncio.sleep(0.3)
+    assert server.get_room("document", "d1") is document
+    await server.disconnect(b.connection)
+    await asyncio.sleep(0.3)
+    assert server.get_room("document", "d1") is None
+
+    # Unpinned with nobody in: saved at once, gone after the idle timeout.
+    assert server.unpin_room("notebook", "n1") is True
+    await asyncio.sleep(0.05)
+    assert ("notebook", "n1") in server.store.snapshots and server.get_room("notebook", "n1") is room
+    await asyncio.sleep(0.3)
+    assert server.get_room("notebook", "n1") is None
+    reloaded = await server.open_room("notebook", "n1")
+    assert NotebookModel(reloaded.doc).get_cell(0)["source"] == "kept"
 
 
 async def test_a_failed_save_keeps_the_room_dirty_and_is_retried(server):

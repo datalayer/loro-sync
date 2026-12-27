@@ -13,8 +13,10 @@ import {
   type Collaborator,
   type JoinRoomOptions,
   type Kind,
+  type PeerPresence,
   type PresenceState,
   type Room,
+  type RoomClose,
   type RoomError,
   type RoomStatus,
   type SelectionByKind,
@@ -25,12 +27,25 @@ export type RoomState = {
   status: RoomStatus;
   synced: boolean;
   readOnly: boolean;
-  /** The last error the room told, cleared when it syncs again. */
+  /**
+   * The last error the room told, cleared when it syncs again. While the
+   * room is open elsewhere (close code 4009) it is `open_elsewhere`, not
+   * fatal: the room keeps trying.
+   */
   error: RoomError | null;
+  /** How the last connection ended (`room.lastClose`), null while none did. */
+  lastClose: RoomClose | null;
 };
 
-const NO_ROOM: RoomState = { status: 'disconnected', synced: false, readOnly: false, error: null };
+const NO_ROOM: RoomState = {
+  status: 'disconnected',
+  synced: false,
+  readOnly: false,
+  error: null,
+  lastClose: null,
+};
 const NO_PEERS: Collaborator<never>[] = [];
+const NO_OWN_PEERS: PeerPresence<never>[] = [];
 const noop = () => {};
 
 /**
@@ -46,7 +61,13 @@ export function useRoomState(room: Room | null | undefined): RoomState {
     }
     let error: RoomError | null = null;
     const read = () =>
-      setState({ status: room.status, synced: room.synced, readOnly: room.readOnly, error });
+      setState({
+        status: room.status,
+        synced: room.synced,
+        readOnly: room.readOnly,
+        error,
+        lastClose: room.lastClose,
+      });
     read();
     const offs = [
       room.on('status', read),
@@ -69,9 +90,9 @@ export function useRoomState(room: Room | null | undefined): RoomState {
 
 /**
  * Join a room for as long as the component is mounted and `url`, `kind` and
- * `id` stay the same; leave it after. Pass null to join nothing. `token`
- * and `user` are read at each connection: a new function or object does not
- * rejoin the room.
+ * `id` stay the same; leave it after. Pass null to join nothing. A new
+ * `token` function or `user` object does not rejoin the room: the latest
+ * function is the one asked when a token is needed.
  */
 export function useRoom<K extends Kind>(
   options: JoinRoomOptions<K> | null | undefined,
@@ -118,7 +139,12 @@ export function useRoom<K extends Kind>(
   return useMemo(() => ({ room, ...state }), [room, state]);
 }
 
-/** The others in the room, one entry per user. Re-renders when presence changes. */
+/**
+ * The others in the room, one entry per user id: one avatar per person,
+ * however many tabs they have open. The local user is never in it, nor
+ * through another of its tabs (`useOwnPeers`). Re-renders when presence
+ * changes.
+ */
 export function useCollaborators<K extends Kind>(
   room: Room<K> | null | undefined,
 ): Collaborator<SelectionByKind[K]>[] {
@@ -128,6 +154,25 @@ export function useCollaborators<K extends Kind>(
   );
   const snapshot = useCallback(
     () => (room ? room.presence.peers() : (NO_PEERS as Collaborator<SelectionByKind[K]>[])),
+    [room],
+  );
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
+/**
+ * The local user's other connections (another tab, another device), one
+ * entry per peer with its selection: what `useCollaborators` leaves out.
+ * Re-renders when presence changes.
+ */
+export function useOwnPeers<K extends Kind>(
+  room: Room<K> | null | undefined,
+): PeerPresence<SelectionByKind[K]>[] {
+  const subscribe = useCallback(
+    (onChange: () => void) => (room ? room.presence.subscribe(onChange) : noop),
+    [room],
+  );
+  const snapshot = useCallback(
+    () => (room ? room.presence.ownPeers() : (NO_OWN_PEERS as PeerPresence<SelectionByKind[K]>[])),
     [room],
   );
   return useSyncExternalStore(subscribe, snapshot, snapshot);

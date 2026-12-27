@@ -31,6 +31,7 @@ from ..kinds.notebook import NotebookModel
 from ..kinds.spreadsheet import SpreadsheetModel
 from ..protocol import (
     CLOSE_NO_TOKEN,
+    CLOSE_OPEN_ELSEWHERE,
     CLOSE_REFUSED,
     CLOSE_UNKNOWN_KIND,
     KIND_DECK,
@@ -101,8 +102,6 @@ class RoomSession:
         self.opened_at = time.monotonic()
         self.last_used = self.opened_at
         self.calls = 0
-        self._shown_at = 0
-        self._showing: Optional[asyncio.TimerHandle] = None
 
     @property
     def read_only(self) -> bool:
@@ -119,28 +118,13 @@ class RoomSession:
         self.calls += 1
 
     async def close(self) -> None:
-        if self._showing is not None:
-            self._showing.cancel()
-            self._showing = None
         await self.client.close()
 
     def show(self, selection: Any = None) -> None:
         """Publish where the caller is in the room (the kind's own selection,
-        or None for "here, nowhere in particular").
-
-        Presence is last-writer-wins on a millisecond clock: of two values
-        published in one millisecond, peers keep the first. So a value that
-        follows another too closely is published a moment later.
-        """
-        if self._showing is not None:
-            self._showing.cancel()
-            self._showing = None
-        now = time.time_ns() // 1_000_000
-        if now > self._shown_at:
-            self._shown_at = now
-            self.client.set_presence(selection)
-        else:
-            self._showing = asyncio.get_running_loop().call_later(0.002, self.show, selection)
+        or None for "here, nowhere in particular"). Of several calls in a
+        row, peers see the last."""
+        self.client.set_presence(selection)
 
 
 class RoomSessions:
@@ -266,6 +250,10 @@ class RoomSessions:
         except KindMismatchError as error:
             raise RoomUnavailable(f"{room_id} is not a {kind}: {error}.") from error
         except (RoomError, asyncio.TimeoutError, OSError) as error:
+            if client.last_close is not None and client.last_close[0] == CLOSE_OPEN_ELSEWHERE:
+                raise RoomUnavailable(
+                    f"The {kind} {room_id} is open in another mode: it can be edited here once it is closed there."
+                ) from error
             raise RoomUnavailable(f"The {kind} {room_id} did not answer in time.") from error
         # In the room: people see the agent before it edits anything.
         session = RoomSession(kind, room_id, client, MODELS[kind](client.doc, origin=ORIGIN), admission)

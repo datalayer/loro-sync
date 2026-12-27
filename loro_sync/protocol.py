@@ -54,12 +54,24 @@ ERROR_INVALID = "invalid"
 CLOSE_NO_TOKEN = 4001
 CLOSE_REFUSED = 4003
 CLOSE_UNKNOWN_KIND = 4004
-# Standard codes the server uses: the room is going away and may be joined
-# again (1012), or this connection cannot keep up with the room (1013).
+# Standard codes: the server is shutting down (1001), the room is going away
+# and may be joined again (1012), this connection cannot keep up with the
+# room (1013). A client reconnects after each of them.
+CLOSE_GOING_AWAY = 1001
 CLOSE_ROOM_RESTART = 1012
 CLOSE_TRY_AGAIN = 1013
+# What a host closes a connection with when its token expired or was revoked
+# while it was connected (`RoomServer.close_connection`).
+CLOSE_TOKEN_EXPIRED = 1008
+# The room is open elsewhere, in a way that excludes this one (a notebook
+# open in another collaboration mode): a host refuses the connection with it
+# until the other room empties. A client keeps reconnecting.
+CLOSE_OPEN_ELSEWHERE = 4009
 # A client never reconnects after one of these.
 FATAL_CLOSE_CODES = frozenset({CLOSE_NO_TOKEN, CLOSE_REFUSED, CLOSE_UNKNOWN_KIND})
+# After one of these a client whose token can be renewed asks for a new one
+# and retries, once.
+RENEWABLE_CLOSE_CODES = frozenset({CLOSE_TOKEN_EXPIRED, CLOSE_REFUSED})
 
 # Structure kinds.
 KIND_DOCUMENT = "document"

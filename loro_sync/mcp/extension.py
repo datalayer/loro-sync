@@ -22,7 +22,7 @@ from ..client import RoomError
 from ..constants import DEFAULT_WEBSOCKET_HOST, DEFAULT_WEBSOCKET_PORT
 from ..protocol import KIND_DECK, KIND_DOCUMENT, KIND_NOTEBOOK, KIND_SPREADSHEET
 from .locator import DirectLocator, DoorLocator, RoomLocator, RoomUnavailable
-from .sessions import Admit, Caller, ReadOnlyRoom, RoomSession, RoomSessions
+from .sessions import ORIGIN, Admit, Caller, ReadOnlyRoom, RoomSession, RoomSessions
 
 # The toolset of each kind. A notebook's is not `notebooks`: that is the
 # toolset of the Jupyter MCP server's own notebook tools, which read the
@@ -213,15 +213,17 @@ class KindExtension(McpExtension):
 
     @asynccontextmanager
     async def write(self, room_id: str) -> AsyncIterator[RoomSession]:
-        """The session to write in. What the block changes is one commit,
-        sent before the tool answers. Refuses a read-only room."""
+        """The session to write in. What the block changes is one update,
+        sent before the tool answers; a block that raises changes nothing
+        (`RoomClient.transaction`), so it does not await. Refuses a
+        read-only room."""
         session = await self._session(room_id, WRITE)
         try:
             session.require_write()
         except ReadOnlyRoom as error:
             raise ToolError(str(error)) from error
         async with session.lock:
-            with _refusals(), session.model.batch():
+            with _refusals(), session.client.transaction(ORIGIN), session.model.batch():
                 yield session
             await session.client.flush(self.rooms.open_timeout)
 

@@ -69,8 +69,8 @@ export type PeerPresence<S = unknown> = {
 };
 
 /**
- * A person in the room, whatever the kind. Several peers of one user are one
- * collaborator; `selection` and `focused` are those of the peer that is
+ * A person in the room, whatever the kind. Several peers of one user (tabs,
+ * devices) are one collaborator: one avatar per person; `selection` and `focused` are those of the peer that is
  * focused, or else published last, and `peers` keeps every peer's own.
  */
 export type Collaborator<S = unknown> = {
@@ -137,11 +137,14 @@ export class Presence<S = unknown> {
   private focused = false;
   private hasLocal = false;
   private lastPublishedAt = 0;
+  /** When the store was last written for the local peer, read after the write. */
+  private lastWrittenAt = 0;
   private trailing: ReturnType<typeof setTimeout> | null = null;
   private keepAlive: ReturnType<typeof setInterval> | null = null;
   private listeners = new Set<(event: PresenceEvent) => void>();
   private localUpdateListeners = new Set<(bytes: Uint8Array) => void>();
   private peersCache: Collaborator<S>[] | null = null;
+  private ownPeersCache: PeerPresence<S>[] | null = null;
   private destroyed = false;
 
   constructor(options: PresenceOptions) {
@@ -157,7 +160,9 @@ export class Presence<S = unknown> {
   /**
    * Say where the local peer is. Cheap to call on every keystroke or pointer
    * move: the value is kept at once and published at most once per
-   * `throttleMs`, the last value always going out.
+   * `throttleMs`, and never twice in one millisecond (of two values written
+   * in the same millisecond, the others would keep the first). A lone call
+   * is published at once; of several in a row, the last value always goes out.
    */
   setLocal(patch: { selection?: S | null; focused?: boolean }): void {
     if (this.destroyed) {
@@ -187,6 +192,8 @@ export class Presence<S = unknown> {
   /** Change who the local peer is (a renamed user, a new color). */
   setUser(user: PresenceUser): void {
     this.user = user;
+    this.peersCache = null;
+    this.ownPeersCache = null;
     if (this.hasLocal) {
       this.schedulePublish();
     }
@@ -220,9 +227,11 @@ export class Presence<S = unknown> {
   }
 
   /**
-   * The others in the room, one entry per user; the local user is never in
-   * it, nor through another of its tabs (`states()` has every peer). The array
-   * is the same object until presence changes, so it can be used as a store snapshot.
+   * The others in the room, one entry per user id: one avatar per person,
+   * however many tabs or devices they have open (`Collaborator.peers` keeps
+   * each one's selection). The local user is never in it, nor through another
+   * of its tabs: those are `ownPeers()`. The array is the same object until
+   * presence changes, so it can be used as a store snapshot.
    */
   peers(): Collaborator<S>[] {
     if (this.peersCache) {
@@ -278,6 +287,32 @@ export class Presence<S = unknown> {
     return collaborators;
   }
 
+  /**
+   * The local user's other connections (another tab, another device), one
+   * entry per peer with its own selection: what `peers()` leaves out, for an
+   * editor that draws the caret of the same person's other tab. Sorted by
+   * peer id; the same array until presence changes.
+   */
+  ownPeers(): PeerPresence<S>[] {
+    if (this.ownPeersCache) {
+      return this.ownPeersCache;
+    }
+    const own: PeerPresence<S>[] = [];
+    for (const [peerId, state] of this.states()) {
+      if (peerId !== this.peerId && state.user.id === this.user.id) {
+        own.push({
+          peerId,
+          selection: state.selection ?? null,
+          focused: Boolean(state.focused),
+          at: typeof state.at === 'number' ? state.at : 0,
+        });
+      }
+    }
+    own.sort((a, b) => (a.peerId < b.peerId ? -1 : 1));
+    this.ownPeersCache = own;
+    return own;
+  }
+
   /** Told each time someone arrives, moves or leaves. */
   subscribe(listener: (event: PresenceEvent) => void): () => void {
     this.listeners.add(listener);
@@ -313,12 +348,9 @@ export class Presence<S = unknown> {
 
   /** Publish now, without waiting for the throttle. */
   flush(): void {
-    if (this.trailing !== null) {
-      clearTimeout(this.trailing);
-      this.trailing = null;
-    }
+    this.clearTrailing();
     if (this.hasLocal && !this.destroyed) {
-      this.publish();
+      this.write();
     }
   }
 
@@ -334,8 +366,10 @@ export class Presence<S = unknown> {
     this.disposeStore();
     this.store = this.createStore();
     this.peersCache = null;
+    this.ownPeersCache = null;
     if (this.hasLocal) {
-      this.publish();
+      this.clearTrailing();
+      this.write();
     }
     if (removed.length > 0) {
       this.emit({ added: [], updated: [], removed, local: false });
@@ -344,13 +378,10 @@ export class Presence<S = unknown> {
 
   /** Withdraw the local state, so the others see this peer leave at once. */
   leave(): void {
-    if (this.trailing !== null) {
-      clearTimeout(this.trailing);
-      this.trailing = null;
-    }
+    this.clearTrailing();
     if (this.hasLocal && !this.destroyed) {
       this.hasLocal = false;
-      this.store.delete(this.peerId);
+      this.write();
     }
   }
 
@@ -359,10 +390,7 @@ export class Presence<S = unknown> {
       return;
     }
     this.destroyed = true;
-    if (this.trailing !== null) {
-      clearTimeout(this.trailing);
-      this.trailing = null;
-    }
+    this.clearTrailing();
     this.disposeStore();
     this.listeners.clear();
     this.localUpdateListeners.clear();
@@ -373,6 +401,7 @@ export class Presence<S = unknown> {
     this.unsubscribeStore = [
       store.subscribe((event) => {
         this.peersCache = null;
+        this.ownPeersCache = null;
         this.emit({
           added: event.added,
           updated: event.updated,
@@ -389,8 +418,8 @@ export class Presence<S = unknown> {
     // An entry not refreshed within the timeout (30 s on the server) is
     // dropped by every store, the local one included: publish again well before.
     this.keepAlive = setInterval(() => {
-      if (this.hasLocal) {
-        this.publish();
+      if (this.hasLocal && this.trailing === null) {
+        this.write();
       }
     }, Math.min(this.heartbeatMs, Math.max(250, Math.floor(this.timeoutMs / 3))));
     unrefTimer(this.keepAlive);
@@ -409,25 +438,56 @@ export class Presence<S = unknown> {
     this.store.destroy();
   }
 
+  private clearTrailing(): void {
+    if (this.trailing !== null) {
+      clearTimeout(this.trailing);
+      this.trailing = null;
+    }
+  }
+
   private schedulePublish(): void {
-    const wait = this.lastPublishedAt + this.throttleMs - Date.now();
-    if (wait <= 0) {
-      if (this.trailing !== null) {
-        clearTimeout(this.trailing);
-        this.trailing = null;
-      }
-      this.publish();
+    if (this.trailing !== null) {
+      // A write is waiting already: it takes the value as it will be then.
       return;
     }
-    if (this.trailing === null) {
-      this.trailing = setTimeout(() => {
-        this.trailing = null;
-        if (this.hasLocal && !this.destroyed) {
-          this.publish();
-        }
-      }, wait);
-      unrefTimer(this.trailing);
+    const wait = this.lastPublishedAt + this.throttleMs - Date.now();
+    if (wait <= 0) {
+      this.write();
+      return;
     }
+    this.writeLater(wait);
+  }
+
+  private writeLater(wait: number): void {
+    this.trailing = setTimeout(() => {
+      this.trailing = null;
+      if (!this.destroyed) {
+        this.write();
+      }
+    }, wait);
+    unrefTimer(this.trailing);
+  }
+
+  /**
+   * Bring the store to what the local peer is now: its state, or nothing
+   * once it left. The store is last-writer-wins on a millisecond clock, so a
+   * second write in the millisecond of the previous one would be dropped by
+   * the others: it waits for the next millisecond instead.
+   */
+  private write(): void {
+    if (Date.now() <= this.lastWrittenAt) {
+      if (this.trailing === null) {
+        this.writeLater(1);
+      }
+      return;
+    }
+    if (this.hasLocal) {
+      this.publish();
+    } else if (this.store.get(this.peerId) !== undefined) {
+      this.store.delete(this.peerId);
+    }
+    // Read after the write: the store's own clock is not ahead of it.
+    this.lastWrittenAt = Date.now();
   }
 
   private publish(): void {

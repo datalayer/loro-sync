@@ -50,11 +50,16 @@ describe('the protocol', () => {
       GOING_AWAY: 1001,
       ROOM_RESTART: 1012,
       TRY_AGAIN: 1013,
+      TOKEN_EXPIRED: 1008,
+      OPEN_ELSEWHERE: 4009,
       NO_TOKEN: 4001,
       REFUSED: 4003,
       UNKNOWN_KIND: 4004,
     });
-    expect([1000, 1001, 1006, 1012, 1013].some(core.isFatalCloseCode)).toBe(false);
+    expect([1000, 1001, 1006, 1008, 1012, 1013, 4009].some(core.isFatalCloseCode)).toBe(false);
+    expect([1008, 4003].every(core.isRenewableCloseCode)).toBe(true);
+    expect([1001, 1012, 1013, 4001, 4004, 4009].some(core.isRenewableCloseCode)).toBe(false);
+    expect([core.CloseCode.TOKEN_EXPIRED, core.CloseCode.OPEN_ELSEWHERE]).toEqual([1008, 4009]);
     expect([4001, 4003, 4004].every(core.isFatalCloseCode)).toBe(true);
   });
 

@@ -29,6 +29,22 @@ import {
 
 export type RelayAccess = { readOnly?: boolean };
 
+/**
+ * Thrown by `authorize` to refuse a connection with a close code and reason
+ * of its choice: 4009 while the room is open elsewhere, which clients retry.
+ * Returning false closes with 4003.
+ */
+export class ConnectionRefused extends Error {
+  readonly code: number;
+  readonly reason: string;
+
+  constructor(code: number, reason: string) {
+    super(`${code} ${reason}`);
+    this.code = code;
+    this.reason = reason;
+  }
+}
+
 export type RelayAuthorize = (request: {
   kind: Kind;
   id: string;
@@ -156,7 +172,11 @@ export class Relay {
     if (this.options.authorize) {
       try {
         access = await this.options.authorize({ kind, id: path.id, token, request });
-      } catch {
+      } catch (error) {
+        if (error instanceof ConnectionRefused) {
+          socket.close(error.code, error.reason);
+          return;
+        }
         access = false;
       }
     }

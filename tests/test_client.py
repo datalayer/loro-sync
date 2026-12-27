@@ -17,13 +17,14 @@ from loro_sync import (
     MemoryStore,
     NotebookModel,
     RoomClient,
+    RoomError,
     RoomRefused,
     RoomServer,
     protocol,
 )
 from loro_sync.cli import main, run
 from loro_sync.kinds.document import paragraph
-from loro_sync.rooms import serve_websockets
+from loro_sync.rooms import ConnectionRefused, serve_websockets
 
 
 class Served:
@@ -225,6 +226,10 @@ async def test_rooms_hosted_by_tornado():
             await until(lambda: len(NotebookModel(viewer.doc)) == 1)
             room = server.get_room("notebook", "n 1")
             assert len(room.connections) == 2
+            # Frames leave at once: Tornado does not ask for it by itself.
+            for connection in room.connections.values():
+                stream = connection.request.context.ws_connection.stream
+                assert stream.socket.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)
             writer.set_presence({"cell": NotebookModel(writer.doc).cell_ids()[0]})
             await until(lambda: writer.peer_id in viewer.peers())
         await until(lambda: room.connections == {})
@@ -302,6 +307,223 @@ async def test_presence_is_shared_and_removed_on_close(served):
         await until(lambda: watcher.peers()[a.peer_id]["focused"] is False)
         await a.close()
         await until(lambda: watcher.peers() == {})
+
+
+async def test_presence_written_twice_in_one_tick_shows_the_last(served):
+    async with served.client() as watcher, served.client() as a:
+        seen = []
+        receive = watcher._receive
+
+        def receiving(frame):
+            receive(frame)
+            if frame[0] == protocol.PRESENCE:
+                seen.append(watcher.peers().get(a.peer_id, {}).get("selection"))
+
+        watcher._receive = receiving
+        # Three writes without a pause: the store keeps one per millisecond.
+        a.set_presence({"at": 1})
+        a.set_presence({"at": 2})
+        a.set_presence({"at": 3})
+        await until(lambda: watcher.peers().get(a.peer_id, {}).get("selection") == {"at": 3})
+        assert seen[0] == {"at": 1} and {"at": 2} not in seen
+
+        # A lone write is written at once: nothing waits.
+        await asyncio.sleep(0.003)
+        a.set_presence({"at": 4})
+        assert a.presence.get(a.peer_id)["selection"] == {"at": 4} and not a._presence_timer
+        await until(lambda: watcher.peers()[a.peer_id]["selection"] == {"at": 4})
+
+        # Withdrawn right after a write: gone for the peers too.
+        a.set_presence({"at": 5})
+        a.clear_presence()
+        await until(lambda: watcher.peers() == {})
+        a.clear_presence()
+        a.set_presence({"at": 6})
+        await until(lambda: watcher.peers().get(a.peer_id, {}).get("selection") == {"at": 6})
+
+        # From another thread too.
+        def write():
+            a.set_presence({"at": 7})
+            a.set_presence({"at": 8})
+
+        await asyncio.to_thread(write)
+        await until(lambda: watcher.peers()[a.peer_id]["selection"] == {"at": 8})
+
+        # Closing right after a write still says goodbye.
+        a.set_presence({"at": 9})
+        await a.close()
+        await until(lambda: watcher.peers() == {})
+
+
+async def test_a_refused_token_is_renewed_once(served):
+    valid = {"t1"}
+    asked = []
+
+    async def admit(request):
+        return "update" if request.token in valid else None
+
+    async def token():
+        asked.append(f"t{len(asked) + 1}")
+        return asked[-1]
+
+    def connection_of(client):
+        (connection,) = [c for c in served.server.connections() if c.token == client._token]
+        return connection
+
+    served.server.admit = admit
+    client = served.client(token=token)
+    await client.connect()
+    try:
+        assert asked == ["t1"] and client.last_close is None
+
+        # A restart is rejoined with the token the client has.
+        await served.server.evict("document", "d1", code=1012, reason="restart")
+        await until(lambda: client.connection_count == 2 and client.synced)
+        assert asked == ["t1"] and client.last_close == (1012, "restart")
+
+        # Its hour is over: the room refuses it, the client asks for another.
+        valid.clear()
+        valid.add("t2")
+        await served.server.close_connection(connection_of(client), 4003, "token expired")
+        await until(lambda: client.connection_count == 3 and client.synced)
+        assert asked == ["t1", "t2"] and client.last_close == (4003, "token expired")
+        assert connection_of(client).token == "t2"
+
+        # The same for a policy close.
+        valid.add("t3")
+        valid.discard("t2")
+        await served.server.close_connection(connection_of(client), 1008, "token revoked")
+        await until(lambda: client.connection_count == 4 and client.synced)
+        assert asked == ["t1", "t2", "t3"] and client.last_close == (1008, "token revoked")
+
+        # Refused with the new token too: final, and the client says why.
+        valid.clear()
+        await served.server.close_connection(connection_of(client), 4003, "access revoked")
+        await until(lambda: client._task.done())
+        with pytest.raises(RoomRefused) as refused:
+            await client.wait_synced(1.0)
+        assert refused.value.code == 4003
+        assert asked == ["t1", "t2", "t3", "t4"] and client.connection_count == 5
+        assert client.last_close == (4003, "refused")
+    finally:
+        await client.close()
+
+
+async def test_a_static_token_refused_is_final(served):
+    valid = {"good"}
+
+    async def admit(request):
+        return "update" if request.token in valid else None
+
+    served.server.admit = admit
+    client = served.client(token="good")
+    await client.connect()
+    try:
+        (connection,) = served.server.connections()
+        await served.server.close_connection(connection, 4003, "token expired")
+        await until(lambda: client._task.done())
+        with pytest.raises(RoomRefused) as refused:
+            await client.wait_synced(1.0)
+        assert refused.value.code == 4003 and client.connection_count == 1
+        assert client.last_close == (4003, "token expired")
+    finally:
+        await client.close()
+
+
+async def test_a_token_provider_that_refuses_or_fails(served):
+    def refuses():
+        raise RoomRefused(4003, "the door said no")
+
+    with pytest.raises(RoomRefused, match="the door said no"):
+        await served.client(token=refuses).connect()
+    with pytest.raises(RoomError, match="gave no token"):
+        await served.client(token=lambda: "").connect()
+
+    # Any other failure is retried like a lost connection.
+    answers = [OSError("door unreachable"), "t1"]
+
+    def flaky():
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    async with served.client(token=flaky) as client:
+        assert client.synced and client.last_error == ("token", "door unreachable") and not answers
+
+
+async def test_a_room_open_elsewhere_is_retried_until_it_is_free(served):
+    elsewhere = True
+    attempts = []
+
+    async def admit(request):
+        attempts.append(elsewhere)
+        if elsewhere:
+            # What a host says while the room is open in another mode.
+            raise ConnectionRefused(protocol.CLOSE_OPEN_ELSEWHERE, "open elsewhere")
+        return "update"
+
+    served.server.admit = admit
+    client = served.client("notebook", "n1", max_backoff=0.05)
+    task = asyncio.ensure_future(client.connect(timeout=5.0))
+    try:
+        await until(lambda: len(attempts) >= 3)
+        # Not final: the client keeps trying, and says why it waits.
+        assert not task.done() and client._fatal is None
+        assert client.last_close == (4009, "open elsewhere") and not client.synced
+        elsewhere = False
+        await task
+        assert client.synced and client.last_close == (4009, "open elsewhere")
+    finally:
+        await client.close()
+
+
+async def test_handshake_headers_reach_the_host(served):
+    seen = {}
+
+    async def admit(request):
+        headers = request.context.request.headers
+        seen.update(cookie=headers.get("Cookie"), xsrf=headers.get("X-XSRFToken"))
+        return "update"
+
+    served.server.admit = admit
+    async with served.client(headers={"Cookie": "_xsrf=abc; session=1", "X-XSRFToken": "abc"}):
+        assert seen == {"cookie": "_xsrf=abc; session=1", "xsrf": "abc"}
+
+
+async def test_a_transaction_that_raises_changes_nothing(served):
+    async with served.client() as a, served.client() as b:
+        one, two = DocumentModel(a.doc), DocumentModel(b.doc)
+        received = record_types(b)
+        before = one.to_lexical()
+
+        with pytest.raises(ValueError, match="halfway"):
+            with a.transaction():
+                one.append_block(paragraph("first"))
+                one.append_block(paragraph("second"))
+                raise ValueError("halfway")
+        assert one.to_lexical() == before
+        await a.flush()
+        # One update that changes nothing: the peer never holds half of it.
+        await until(lambda: received.count(protocol.UPDATE) == 1)
+        assert b.doc.oplog_vv == a.doc.oplog_vv and two.to_lexical() == before
+
+        # One that ends well is one update, whatever it committed inside.
+        with a.transaction("tool"):
+            one.append_block(paragraph("first"))
+            one.append_block(paragraph("second"))
+        await until(lambda: len(two) == 3)
+        assert received.count(protocol.UPDATE) == 2
+
+        # Nested: the inner failure undoes its own edits only.
+        with a.transaction():
+            one.append_block(paragraph("third"))
+            with pytest.raises(KeyError):
+                with a.transaction():
+                    one.append_block(paragraph("never"))
+                    raise KeyError("inner")
+        await until(lambda: len(two) == 4)
+        assert two.text().splitlines()[-1] == "third" and received.count(protocol.UPDATE) == 3
 
 
 async def test_presence_is_removed_when_a_connection_drops(served):

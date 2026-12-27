@@ -21,6 +21,9 @@ def test_the_message_types_are_the_contract():
         protocol.WELCOME,
     ) == (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
     assert (protocol.CLOSE_NO_TOKEN, protocol.CLOSE_REFUSED, protocol.CLOSE_UNKNOWN_KIND) == (4001, 4003, 4004)
+    assert (protocol.CLOSE_TOKEN_EXPIRED, protocol.CLOSE_OPEN_ELSEWHERE) == (1008, 4009)
+    assert protocol.FATAL_CLOSE_CODES == {4001, 4003, 4004}
+    assert protocol.RENEWABLE_CLOSE_CODES == {1008, 4003}
     assert set(protocol.KINDS) == {"document", "deck", "spreadsheet", "notebook"}
 
 

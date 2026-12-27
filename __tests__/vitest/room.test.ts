@@ -6,7 +6,7 @@
 import { LoroDoc } from 'loro-crdt';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MessageType, joinRoom, type Room, type RoomError } from '../../src';
-import { startRelayServer, type RelayServer } from '../../src/server';
+import { ConnectionRefused, startRelayServer, type RelayServer } from '../../src/server';
 
 const ada = { id: 'u-ada', name: 'Ada', color: '#aa0000' };
 const grace = { id: 'u-grace', name: 'Grace', color: '#0000aa' };
@@ -247,24 +247,121 @@ describe('a room against the relay', () => {
     expect(a.synced).toBe(true);
   });
 
-  it('asks for a new token at each connection', async () => {
-    let calls = 0;
-    const a = join({
-      url: server.url,
-      kind: 'notebook',
-      id: 'tokens',
-      user: ada,
-      reconnectMinMs: 20,
-      token: async () => `token-${++calls}`,
+  it('a token given as a function is kept for the reconnections and renewed once when refused', async () => {
+    const valid = new Set(['t1']);
+    const strict = await startRelayServer({
+      port: 0,
+      host: '127.0.0.1',
+      authorize: ({ token }) => (token !== null && valid.has(token) ? {} : false),
     });
-    await a.whenSynced();
-    expect(calls).toBe(1);
-    for (const socket of server.relay.getRoom('notebook', 'tokens')!.connections.keys()) {
-      socket.terminate();
+    const closeAll = (code: number, reason: string) => {
+      for (const socket of strict.relay.getRoom('notebook', 'tokens')!.connections.keys()) {
+        socket.close(code, reason);
+      }
+    };
+    try {
+      const asked: string[] = [];
+      const a = join({
+        url: strict.url,
+        kind: 'notebook',
+        id: 'tokens',
+        user: ada,
+        reconnectMinMs: 10,
+        token: async () => {
+          asked.push(`t${asked.length + 1}`);
+          return asked[asked.length - 1];
+        },
+      });
+      const errors: RoomError[] = [];
+      a.on('error', (error) => errors.push(error));
+      await a.whenSynced();
+      expect(asked).toEqual(['t1']);
+      expect(a.lastClose).toBeNull();
+
+      // A restart is rejoined with the token the room has.
+      closeAll(1012, 'restart');
+      await vi.waitFor(() => expect(a.stats.connections).toBe(2));
+      await a.whenSynced();
+      expect(asked).toEqual(['t1']);
+      expect(a.lastClose).toEqual({ code: 1012, reason: 'restart' });
+
+      // Its hour is over: refused, so a new one is asked, once, and the room is back.
+      valid.clear();
+      valid.add('t2');
+      closeAll(4003, 'token expired');
+      await vi.waitFor(() => expect(a.stats.connections).toBe(3));
+      await a.whenSynced();
+      expect(asked).toEqual(['t1', 't2']);
+      expect(a.lastClose).toEqual({ code: 4003, reason: 'token expired' });
+
+      // The same for a policy close.
+      valid.clear();
+      valid.add('t3');
+      closeAll(1008, 'token revoked');
+      await vi.waitFor(() => expect(a.stats.connections).toBe(4));
+      await a.whenSynced();
+      expect(asked).toEqual(['t1', 't2', 't3']);
+      expect(errors).toEqual([]);
+
+      // Refused with the new token too: final, and the room says why.
+      valid.clear();
+      closeAll(4003, 'access revoked');
+      await vi.waitFor(() => expect(a.status).toBe('closed'));
+      expect(asked).toEqual(['t1', 't2', 't3', 't4']);
+      expect(a.stats.connections).toBe(5);
+      expect(errors.map((e) => [e.code, e.fatal])).toEqual([['refused', true]]);
+      expect(a.lastClose).toEqual({ code: 4003, reason: 'refused' });
+
+      // A token given as a string is refused for good at the first 4003.
+      valid.add('fixed');
+      const b = join({ url: strict.url, kind: 'notebook', id: 'tokens', user: grace, token: 'fixed' });
+      await b.whenSynced();
+      closeAll(4003, 'token expired');
+      await vi.waitFor(() => expect(b.status).toBe('closed'));
+      expect(b.stats.connections).toBe(1);
+      expect(b.lastClose).toEqual({ code: 4003, reason: 'token expired' });
+    } finally {
+      await strict.close();
     }
-    await vi.waitFor(() => expect(calls).toBe(2));
-    await a.whenSynced();
-    expect(a.stats.connections).toBe(2);
+  });
+
+  it('a room open elsewhere (4009) is retried until it is free, and says why it waits', async () => {
+    let elsewhere = true;
+    let attempts = 0;
+    const exclusive = await startRelayServer({
+      port: 0,
+      host: '127.0.0.1',
+      authorize: () => {
+        attempts++;
+        if (elsewhere) {
+          throw new ConnectionRefused(4009, 'open elsewhere');
+        }
+        return {};
+      },
+    });
+    try {
+      const a = join({
+        url: exclusive.url,
+        kind: 'notebook',
+        id: 'modes',
+        user: ada,
+        reconnectMinMs: 5,
+        reconnectMaxMs: 20,
+      });
+      const errors: RoomError[] = [];
+      a.on('error', (error) => errors.push(error));
+      await vi.waitFor(() => expect(attempts).toBeGreaterThanOrEqual(3));
+      // Not final: the room keeps trying.
+      expect(a.status).not.toBe('closed');
+      expect(a.synced).toBe(false);
+      expect(a.lastClose).toEqual({ code: 4009, reason: 'open elsewhere' });
+      expect(errors[0]).toEqual({ code: 'open_elsewhere', message: 'open elsewhere', fatal: false });
+      elsewhere = false;
+      await a.whenSynced();
+      expect(a.status).toBe('connected');
+    } finally {
+      await exclusive.close();
+    }
   });
 
   it('a read-only connection: the welcome says so at once, an update is refused, presence still flows', async () => {
@@ -525,10 +622,22 @@ describe('presence', () => {
     expect(collaborator.selection).toEqual({ cell: 'c2' });
     expect(collaborator.focused).toBe(true);
     expect(collaborator.peers.find((p) => p.peerId === tab1.peerId)!.selection).toEqual({ cell: 'c1' });
-    // The local user is not one of the others, even through its other tab;
-    // every peer is still in `states()`.
+    // The local user is not one of the others, even through its other tab:
+    // that one is in `ownPeers()`, with its selection, and every peer is in `states()`.
     await vi.waitFor(() => expect(tab1.presence.states().size).toBe(2));
     expect(tab1.presence.peers()).toEqual([]);
+    expect(tab1.presence.ownPeers().map((p) => [p.peerId, p.selection, p.focused])).toEqual([
+      [tab2.peerId, { cell: 'c2' }, true],
+    ]);
+    expect(tab1.presence.ownPeers()).toBe(tab1.presence.ownPeers());
+    expect(watcher.presence.ownPeers()).toEqual([]);
+    // Somebody else arrives: one more collaborator for the tabs, still no Ada.
+    watcher.presence.setLocal({ selection: { cell: 'c3' }, focused: true });
+    await vi.waitFor(() => expect(tab1.presence.peers().map((c) => c.id)).toEqual(['u-grace']));
+    expect(tab1.presence.ownPeers()).toHaveLength(1);
+    // The other tab closes: nothing of the local user is left to draw.
+    tab2.close();
+    await vi.waitFor(() => expect(tab1.presence.ownPeers()).toEqual([]));
     // The same array until something changes.
     expect(watcher.presence.peers()).toBe(watcher.presence.peers());
   });
@@ -564,6 +673,37 @@ describe('presence', () => {
       }
     }
     await vi.waitFor(() => expect(a.presence.peers()).toHaveLength(0));
+  });
+
+  it('two writes in the same tick: the others see the second', async () => {
+    // No throttle: each write would go to the store at once, and the store
+    // keeps one value per millisecond.
+    const a = join({ url: server.url, kind: 'notebook', id: 'same-tick', user: ada });
+    const b = join({ url: server.url, kind: 'notebook', id: 'same-tick', user: grace });
+    await Promise.all([a.whenSynced(), b.whenSynced()]);
+    const seen: unknown[] = [];
+    b.presence.subscribe(() => seen.push(b.presence.peers()[0]?.selection ?? null));
+    a.presence.setLocal({ selection: { cell: 'c1' }, focused: true });
+    a.presence.setLocal({ selection: { cell: 'c2' } });
+    a.presence.setLocal({ selection: { cell: 'c3' } });
+    // The first went out at once: a lone write does not wait.
+    expect(a.presence.states().get(a.peerId)!.selection).toEqual({ cell: 'c1' });
+    await vi.waitFor(() => expect(b.presence.peers()[0]?.selection).toEqual({ cell: 'c3' }));
+    expect(seen).toEqual([{ cell: 'c1' }, { cell: 'c3' }]);
+
+    // Published now, right after a write: still the last value.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    a.presence.setLocal({ selection: { cell: 'c4' } });
+    a.presence.setLocal({ selection: { cell: 'c5' } });
+    a.presence.flush();
+    await vi.waitFor(() => expect(b.presence.peers()[0]?.selection).toEqual({ cell: 'c5' }));
+
+    // Leaving right after a write is seen too.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    a.presence.setLocal({ selection: { cell: 'c6' } });
+    a.presence.leave();
+    await vi.waitFor(() => expect(b.presence.peers()).toEqual([]));
+    expect(a.presence.states().has(a.peerId)).toBe(false);
   });
 
   it('throttles: many moves in a row are few frames, and the last one arrives', async () => {
