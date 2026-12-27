@@ -3,4 +3,4 @@
  * Distributed under the terms of the MIT License.
  */
 
-export * from './collab/loro';
+export * from './core';

@@ -23,13 +23,13 @@ build: ## build
 
 dev: ## dev
 	@exec echo
-	@exec echo open http://localhost:3000/split/index.html
+	@exec echo open http://localhost:3000
 	@exec echo
 	npm run dev
 
 example: ## run example
 	@exec echo
-	@exec echo open http://localhost:3000/split/index.html
+	@exec echo open http://localhost:3000
 	@exec echo
 	npm run dev
 

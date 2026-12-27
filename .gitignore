@@ -43,7 +43,9 @@ loro_sync/__version__.py
 *.sw?
 
 .models
+.loro-sync
 
 __tests__/*.json
+__tests__/vitest/*.json
 
 documents

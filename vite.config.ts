@@ -27,7 +27,6 @@ export default defineConfig(({mode}) => ({
     rollupOptions: {
       input: {
         main: new URL('./index.html', import.meta.url).pathname,
-        split: new URL('./split/index.html', import.meta.url).pathname,
       },
     },
     ...(mode === 'production' && {
@@ -52,10 +51,13 @@ export default defineConfig(({mode}) => ({
   },
   resolve: {
     alias: [
-      // The example runs the binding from its source, not from `lib`: it is
-      // there to develop the binding, and a change should show without a
-      // build in between. @datalayer/docs's own import of the package lands
-      // here too, so the page holds one copy. Consumers still get `lib`.
+      // The playground runs the package from its source, not from `lib`: it is
+      // there to develop it, and a change should show without a build in
+      // between. Consumers still get `lib`, through the `exports` map.
+      ...(['lexical', 'notebook', 'react'] as const).map((subpath) => ({
+        find: new RegExp(`^@datalayer/loro-sync/${subpath}$`),
+        replacement: fileURLToPath(new URL(`./src/${subpath}/index.ts`, import.meta.url)),
+      })),
       {
         find: /^@datalayer\/loro-sync$/,
         replacement: fileURLToPath(new URL('./src/index.ts', import.meta.url)),

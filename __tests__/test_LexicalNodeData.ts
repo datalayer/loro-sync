@@ -4,7 +4,7 @@
  */
 
 import { $createTextNode, $createParagraphNode, $isTextNode, $isElementNode, createEditor, $getRoot } from 'lexical';
-import { LexicalNodeData, LexicalNodeDataHelper } from '../src/collab/loro/types/LexicalNodeData';
+import { LexicalNodeData, LexicalNodeDataHelper } from '../src/lexical/types/LexicalNodeData';
 
 describe('LexicalNodeData', () => {
   test('should serialize and deserialize TextNode', () => {

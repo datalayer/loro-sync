@@ -1,21 +1,13 @@
 # Copyright (c) 2025-2026 Datalayer, Inc.
 # Distributed under the terms of the MIT License.
 
-"""
-Shared constants for Loro Sync integration
+"""Defaults shared by the loro-sync commands."""
 
-This module defines constants that are shared across different components
-of the Loro Sync system to ensure consistency.
-"""
-
-# Tree name used for Loro CRDT tree container
-# Must match the TypeScript constant DEFAULT_TREE_NAME in utils/Utils.ts
-DEFAULT_TREE_NAME = "lexical-tree"
-
-# WebSocket server configuration
+# WebSocket room server
 DEFAULT_WEBSOCKET_HOST = "localhost"
 DEFAULT_WEBSOCKET_PORT = 3002
+DEFAULT_STORE_PATH = ".loro-sync"
 
-# MCP server configuration  
+# MCP server
 DEFAULT_MCP_HOST = "0.0.0.0"
 DEFAULT_MCP_PORT = 3001

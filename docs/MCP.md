@@ -1,168 +1,286 @@
-# Lexical MCP Server Usage Example
+# The MCP server
 
-This example demonstrates how to use the Lexical MCP Server with the three available tools.
+`loro_sync.mcp` gives an agent tools on the rooms of a loro-sync server: it
+reads and edits a document, a deck, a spreadsheet or a notebook while people
+have it open. What a tool writes shows in every editor on the room as it
+happens, and what the editors write is what the tools read. The agent shows
+in the room's presence, where it edits.
 
-## Available Tools
+It is built on [`reactor_mcp_server`](https://github.com/datalayer/reactor):
+four extensions, one per kind, each with a toolset of its own.
 
-You can try with eg
+| Toolset | Kind | Tools |
+| --- | --- | --- |
+| `documents` | `document` | 12, named `document_*` |
+| `decks` | `deck` | 14, named `deck_*` |
+| `spreadsheets` | `spreadsheet` | 10, named `spreadsheet_*` |
+| `notebooks-sync` | `notebook` | 8, named `notebook_*` |
+
+The notebooks' toolset is `notebooks-sync` because `notebooks` is the toolset
+of the Jupyter MCP server, which a host may load beside this one.
+
+## Install and run
 
 ```bash
-curl -X POST http://localhost:3001/mcp/ \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -d '{
-    "jsonrpc": "2.0",
-    "id": 1,
-    "method": "tools/call",
-    "params": {
-      "name": "append_paragraph",
-      "arguments": {
-        "text": "Test paragraph from MCP tool",
-        "doc_id": "example-1"
-      }
-    }
-  }'
+pip install "loro-sync[mcp]"
+
+# The rooms: a loro-sync server on ws://localhost:3002
+loro-sync-ws-server
+
+# The tools, over streamable HTTP on http://localhost:3001/mcp
+loro-sync-mcp-server --websocket-url ws://localhost:3002
+
+# Or over stdio, for a client that spawns the server
+loro-sync-mcp-server --transport stdio --websocket-url ws://localhost:3002
 ```
 
-### 1. load_document
-Load a document by its unique identifier.
+| Option | Default | |
+| --- | --- | --- |
+| `--transport` | `streamable-http` | or `stdio` |
+| `--host`, `--port`, `--path` | `localhost`, `3001`, `/mcp` | where the HTTP transport listens |
+| `--websocket-url` | `ws://localhost:3002` | where the rooms are served (`LORO_SYNC_WEBSOCKET_URL`) |
+| `--token` | none | the token sent to the room server for every caller (`LORO_SYNC_TOKEN`) |
+| `--door-url` | none | rooms are behind a door, see below (`LORO_SYNC_DOOR_URL`); not with `--websocket-url` or `--token` |
+| `--agent-name` | `Agent` | the name in presence of a caller that brings none (`LORO_SYNC_AGENT_NAME`) |
+| `--idle-timeout` | `300` | seconds a room stays open after its last tool call (`LORO_SYNC_IDLE_TIMEOUT`) |
+| `--toolsets` | all four | what a client naming no toolset gets: `only=documents,decks`, `without=spreadsheets` |
+| `--cors-origin` | any origin | an origin browsers may call from, repeatable; `none` for no CORS |
 
-**Request:**
-```json
-{
-  "method": "tools/call",
-  "params": {
-    "name": "load_document",
-    "arguments": {
-      "doc_id": "my-document"
-    }
-  }
-}
+A client picks its toolsets in the URL, as on any reactor MCP server:
+
+```
+http://localhost:3001/mcp                      the four toolsets
+http://localhost:3001/mcp?only=documents       the documents' tools only
+http://localhost:3001/mcp?without=spreadsheets all but the spreadsheets'
 ```
 
-**Response:**
-```json
-{
-  "success": true,
-  "doc_id": "my-document",
-  "lexical_data": {
-    "root": {
-      "children": [],
-      "direction": null,
-      "format": "",
-      "indent": 0,
-      "type": "root",
-      "version": 1
-    },
-    "lastSaved": 1756575641097,
-    "source": "Loro Sync",
-    "version": "0.34.0"
-  },
-  "container_id": "my-document"
-}
-```
+## Rooms
 
-### 2. append_paragraph
-Append a text paragraph at the end of the document.
+Every tool takes `room_id`: the id of the document, deck, spreadsheet or
+notebook. The kind is the toolset's, so the room of `document_read` with
+`room_id: "abc"` is `document/abc`.
 
-**Request:**
-```json
-{
-  "method": "tools/call",
-  "params": {
-    "name": "append_paragraph",
-    "arguments": {
-      "doc_id": "my-document",
-      "text": "This is a new paragraph added to the end."
-    }
-  }
-}
-```
+The first call on a room opens it: the server joins the room over one
+websocket and waits for its content. Every later call by the same caller
+finds the room open: a read answers from the synced document in memory, a
+write is one commit sent on the open socket. A room nobody called for the
+idle timeout is closed; the next call opens it again. Two callers never share
+a socket: each joins with their own access.
 
-**Response:**
-```json
-{
-  "success": true,
-  "doc_id": "my-document",
-  "action": "append_paragraph",
-  "text": "This is a new paragraph added to the end.",
-  "total_blocks": 1
-}
-```
+A room the caller may only view answers its read tools, and refuses its write
+tools with an error that says so; nothing is changed.
 
-### 3. insert_paragraph
-Insert a text paragraph at a specific index position.
+A deck or a spreadsheet nobody opened yet is empty, and its tools say so
+instead of writing into it: the editor seeds a room from the saved file, and
+would adopt an agent's empty deck in its place. Open it in its editor once.
+Documents and notebooks are seeded by the room server, so their tools work on
+a room nobody opened.
 
-**Request:**
-```json
-{
-  "method": "tools/call",
-  "params": {
-    "name": "insert_paragraph",
-    "arguments": {
-      "doc_id": "my-document",
-      "index": 0,
-      "text": "This paragraph was inserted at the beginning."
-    }
-  }
-}
-```
+### Where rooms live
 
-**Response:**
-```json
-{
-  "success": true,
-  "doc_id": "my-document",
-  "action": "insert_paragraph",
-  "index": 0,
-  "text": "This paragraph was inserted at the beginning.",
-  "total_blocks": 2
-}
-```
+A `RoomLocator` says where a room is served and with which token the caller
+joins it. Two come with the package.
 
-## Running the Server
+`DirectLocator` (`--websocket-url`): every room at one URL,
+`<websocket-url>/<kind>/<id>`. The token is `--token` when given, else the
+bearer token of the MCP request, when the host authenticates its callers.
 
-### As a script
+`DoorLocator` (`--door-url`): the rooms are behind a door that decides who
+enters. The door's URL names `{kind}` and `{id}`:
+
 ```bash
-loro-sync-mcp-server
+loro-sync-mcp-server --door-url "https://example.com/api/sync/{kind}/{id}"
 ```
 
-### As a module
-```bash
-python -m loro_sync.mcp
+Opening a room asks the door once, `GET` with `Authorization: Bearer <the
+caller's token>`. The door answers
+
+```json
+{"endpoint": "/api/sync/ws", "kind": "document", "token": "…", "access": "update"}
 ```
 
-### Programmatically
+`endpoint` is the websocket base of the rooms, up to and excluding
+`/<kind>/<id>`: an absolute `ws://` or `wss://` URL, or a path on the door's
+own origin (`ws` for `http`, `wss` for `https`). The room is
+`<endpoint>/<kind>/<id>?token=<token>`, and only the door's token opens it.
+A `404` from the door is "no such room", a `401` or `403` "you may not open
+it".
+
+The door is not asked again while the room stays open. When the socket
+closes:
+
+| Close code | |
+| --- | --- |
+| `1012`, `1013` (the room restarts, try again) | the client reconnects with the same token |
+| `4003` (the token is refused: its hour is over) | the next call asks the door for a new token |
+| `1008` (policy) | the next call asks the door again, after waiting a few seconds for the reconnection |
+| `4001`, `4004` (no token, no such kind) | final: the call is refused |
+
+### In another host
+
+The four extensions are registered under the `reactor.mcp.extensions` entry
+point group, so a reactor MCP host that has `loro-sync[mcp]` installed
+discovers them. There they are opt-in (`?only=documents`), and read where the
+rooms are from the environment variables above.
+
+A host that locates rooms its own way (its own door, its callers' identity,
+its own rules) registers one function under the `loro_sync.mcp.rooms` entry
+point group:
+
+```toml
+[project.entry-points."loro_sync.mcp.rooms"]
+mine = "my_host.rooms:rooms"
+```
+
 ```python
-import asyncio
-from loro_sync.mcp.server import LexicalMCPServer
+from loro_sync.mcp import Caller, DoorLocator, Rooms
 
-async def run_server():
-    server = LexicalMCPServer()
-    await server.run()
+async def caller() -> Caller:
+    identity = ...  # who the current request is for
+    return Caller(credential=identity.token, user_id=f"agent:{identity.id}", name=identity.name)
 
-if __name__ == "__main__":
-    asyncio.run(run_server())
+def rooms() -> Rooms:
+    return Rooms(
+        locator=DoorLocator("https://example.com/api/sync/{kind}/{id}", exchange=my_token_exchange),
+        caller=caller,
+        admit=my_admission,      # once when a room opens; raises RoomUnavailable to refuse
+        authorize=my_rule,       # at every call, in memory; raises to refuse a read or a write
+        default=False,           # the toolsets are served to the clients that name them
+    )
 ```
 
-## Error Handling
+The four extensions share that one `Rooms`, so a process has one set of open
+rooms. Give the agent a `user_id` that is not the person's: peers with one
+user id show as one collaborator.
 
-All tools return structured error responses when something goes wrong:
+In Python, without entry points:
 
-```json
-{
-  "success": false,
-  "error": "Error description",
-  "doc_id": "document-id-if-available"
-}
+```python
+from reactor_mcp_server import build_host
+from loro_sync.mcp import DirectLocator, Rooms, extensions
+
+host = build_host(extensions(Rooms(locator=DirectLocator("ws://localhost:3002"))), name="my-server")
 ```
 
-## Document Structure
+## Tools
 
-The lexical data follows the Lexical.js format with:
-- **root**: The top-level container
-- **children**: Array of blocks (paragraphs, headings, etc.)
-- **type**: Block type (paragraph, heading, etc.)
-- **text**: Text content within text nodes
+Every tool has a title, says what it returns, and carries its annotations
+(read-only, destructive, idempotent; none reaches outside the room). Results
+are structured: an MCP client reads them in `structuredContent.result`. A
+refusal (no such block, a read-only room, an empty room) is a tool error with
+a message for the agent.
 
-Each paragraph contains a children array with text nodes that have the actual text content.
+Indexes are 0-based. Large reads are paged with `offset` and `limit`, and
+answer `next_offset` while there is more.
+
+### `documents`
+
+A block is a top-level node of the document.
+
+| Tool | Arguments | Returns |
+| --- | --- | --- |
+| `document_read` | `offset=0`, `limit=50`, `format="text"` or `"lexical"` | `total_blocks`, and `blocks`: each with `index`, `type` and `text` (or the Lexical node) |
+| `document_read_block` | `index` | the block's `index`, `type`, `text`, and the `block` as Lexical JSON |
+| `document_insert_paragraph` | `text`, `index` (omitted: at the end) | the `index` it took, `total_blocks` |
+| `document_insert_heading` | `text`, `level=1`, `index` | same |
+| `document_insert_quote` | `text`, `index` | same |
+| `document_insert_code` | `source`, `language="python"`, `index` | same |
+| `document_insert_jupyter_cell` | `source`, `language`, `index` | same |
+| `document_insert_block` | `block` (a Lexical node), `index` | same |
+| `document_set_block_text` | `index`, `text` | the block's `index`, `type` and new `text` |
+| `document_delete_block` | `index` | the `deleted` block's outline, `total_blocks` |
+| `document_move_block` | `from_index`, `to_index` | `from_index`, `to_index`, `total_blocks` |
+| `document_get_presence` | | who is in the room |
+
+### `decks`
+
+A slide is named by its id or its index. A `path` goes into a slide:
+`title`, `items.0`, `columns.1.heading`.
+
+| Tool | Arguments | Returns |
+| --- | --- | --- |
+| `deck_read` | `offset=0`, `limit=50` | the `deck` meta, `total_slides`, the outline of each slide (`index`, `id`, `type`, `title`), the `components` names |
+| `deck_read_slide` | `slide` | its `index` and the `slide`, whole |
+| `deck_insert_slide` | `slide` (an object with its `type`), `index` | the slide's `id`, `index`, `total_slides` |
+| `deck_duplicate_slide` | `slide`, `index` | the copy's `id`, `index`, `total_slides` |
+| `deck_delete_slide` | `slide` | the `deleted` slide's outline, `total_slides` |
+| `deck_move_slide` | `slide`, `to_index` | the slide's `id`, `index`, `total_slides` |
+| `deck_set_slide_field` | `slide`, `path`, `value` | the slide's `id`, the `path`, the `value` now there |
+| `deck_delete_slide_field` | `slide`, `path` | the slide's `id`, the `deleted` path |
+| `deck_edit_slide_text` | `slide`, `path`, `position`, `delete=0`, `insert=""` | the `text` after the edit |
+| `deck_set_meta_field` | `path`, `value` | the `deck` meta |
+| `deck_read_component` | `name` | the component: `name`, `code`, `description`, `props` |
+| `deck_set_component` | `component` (`name`, `code`, and optionally `description`, `props`) | its `name`, and whether it was `added` or replaced |
+| `deck_delete_component` | `name` | the `deleted` name |
+| `deck_get_presence` | | who is in the room |
+
+`deck_set_slide_field` changes a text in place (people typing in it keep
+their cursor), an object key by key, an array element by element.
+`deck_edit_slide_text` splices a text at a position: the edit to prefer in a
+text somebody else is typing in.
+
+### `spreadsheets`
+
+A sheet is named by its name or its id (omitted: the first). Cells are named
+as in a spreadsheet: `B3`, `A1:C10`. A value is a number, a text, a boolean,
+or a formula starting with `=`.
+
+| Tool | Arguments | Returns |
+| --- | --- | --- |
+| `spreadsheet_list_sheets` | | `sheets`: each with `id`, `name`, `used_range` |
+| `spreadsheet_read_range` | `sheet`, `range` (omitted: the used range), `formulas=True`, `max_rows=200` | `sheet`, `range`, `rows` (a list of rows of values), and `next_range` while there is more |
+| `spreadsheet_set_cells` | `rows` (a list of rows of values), `top_left="A1"`, `sheet` | `sheet`, the `range` written, the number of `cells` |
+| `spreadsheet_insert_rows` | `row` (1-based, as on the sheet), `count=1`, `sheet` | `sheet`, the `rows` inserted (`first`, `count`) |
+| `spreadsheet_delete_rows` | `row`, `count=1`, `sheet` | `sheet`, the `deleted` rows (`first`, `count`) |
+| `spreadsheet_insert_columns` | `column` (letters), `count=1`, `sheet` | `sheet`, the `columns` inserted (`first`, `count`) |
+| `spreadsheet_delete_columns` | `column`, `count=1`, `sheet` | `sheet`, the `deleted` columns (`first`, `count`) |
+| `spreadsheet_add_sheet` | `name`, `index` | the sheet's `id`, `name`, the `sheets` in tab order |
+| `spreadsheet_rename_sheet` | `sheet`, `name` | the sheet's `id` and `name`; the formulas that name it follow |
+| `spreadsheet_get_presence` | | who is in the room |
+
+A formula reads back as it was typed, moved with the rows and columns
+inserted or deleted since. The server has no formula engine: what a formula
+computes is on each client's screen and is not in the room, so a formula cell
+reads as its formula (`formulas=True`) or as nothing (`formulas=False`).
+`null` in `spreadsheet_set_cells` clears a cell and keeps its style.
+
+### `notebooks-sync`
+
+A cell is named by its id or its index.
+
+| Tool | Arguments | Returns |
+| --- | --- | --- |
+| `notebook_read` | `offset=0`, `limit=20`, `max_source_chars=4000` | `total_cells`, and `cells`: each with `index`, `id`, `cell_type`, `source`, `execution_count`, the number of `outputs` |
+| `notebook_read_cell` | `cell`, `include_outputs=True`, `max_output_chars=4000` | `index`, `id`, `cell_type`, `source`, `metadata`, and for a code cell `execution_count` and `outputs` |
+| `notebook_insert_cell` | `source=""`, `cell_type="code"`, `index` | the cell's `id`, `index`, `total_cells` |
+| `notebook_delete_cell` | `cell` | the `deleted` cell (`id`, `cell_type`), `total_cells` |
+| `notebook_move_cell` | `cell`, `to_index` | the cell's `id`, `index`, `total_cells` |
+| `notebook_set_cell_source` | `cell`, `source` | the cell's `id`, the `length` of its source |
+| `notebook_edit_cell_source` | `cell`, `position`, `delete=0`, `insert=""` | the cell's `id`, the `length` of its source after the edit |
+| `notebook_get_presence` | | who is in the room |
+
+These tools edit the notebook; they do not run it. Running cells is the
+Jupyter MCP server's work, on the notebook's kernel.
+
+### Presence
+
+`<kind>_get_presence` answers `you` (how the agent shows), your `access`
+(`update` or `view`), and `peers`: for each other participant its `peer_id`,
+`user` (`id`, `name`, `color`), `selection` and `focused`. The selection is
+the kind's own: a slide and a path in a deck, a cell in a notebook, a sheet
+and its zones in a spreadsheet, an anchor and a focus in a document.
+
+The agent is in the room's presence from its first call, and each write moves
+its selection to what it wrote: the slide, the cell, the range.
+
+## What a call costs
+
+| | Network |
+| --- | --- |
+| The first call on a room | the door, once (when there is one), and one websocket handshake with the room's sync |
+| A read | none: the answer is the synced document in memory |
+| A write | one Loro commit, sent as one frame on the open socket |
+| Any call after the idle timeout | as the first |
+
+Reads are bounded: a page of blocks, slides or cells, a range of at most 5000
+cells.

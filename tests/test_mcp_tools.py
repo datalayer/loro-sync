@@ -1,208 +1,441 @@
 # Copyright (c) 2025-2026 Datalayer, Inc.
 # Distributed under the terms of the MIT License.
 
-"""The MCP tools, exercised without a relay.
+"""The MCP tools of each kind, against a room server over real WebSockets:
+what a tool writes, a second client of the room sees."""
 
-Each tool writes into a document's Loro tree and answers JSON. Here the
-document manager lives in a temporary directory and joining a room is a
-no-op, so what is checked is what the tools do to the document and say
-about it — not the transport.
-"""
-
-import importlib
-import json
+import asyncio
 
 import pytest
-from starlette.testclient import TestClient
 
-from loro_sync.model.document_manager import TreeDocumentManager
+pytest.importorskip("reactor_mcp_server")
 
-server = importlib.import_module("loro_sync.mcp.server")
+from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
+from reactor_mcp_server import build_host, parse_selection  # noqa: E402
+
+from loro_sync import DocumentModel, MemoryStore, NotebookModel, RoomClient, RoomServer  # noqa: E402
+from loro_sync.kinds.deck import DeckModel  # noqa: E402
+from loro_sync.kinds.spreadsheet import SpreadsheetModel  # noqa: E402
+from loro_sync.mcp import Caller, DirectLocator, Rooms, extensions  # noqa: E402
+from loro_sync.rooms import serve_websockets  # noqa: E402
+
+DECK = {
+    "deck": {"title": "Review"},
+    "slides": [
+        {"id": "intro", "type": "title", "title": "Review", "subtitle": "Q3"},
+        {"id": "points", "type": "bullets", "title": "Points", "items": ["One", "Two"]},
+    ],
+    "components": [{"name": "Bars", "code": "export default () => null"}],
+}
+
+
+class Served:
+    """A room server, an MCP host on it, and who the next tool call is for."""
+
+    def __init__(self, listener, server):
+        self.listener = listener
+        self.server = server
+        self.url = f"ws://localhost:{listener.sockets[0].getsockname()[1]}"
+        self.who = Caller(credential="editor", user_id="agent:ada", name="Ada's agent")
+        self.rooms = Rooms(locator=DirectLocator(self.url), caller=self.caller, open_timeout=3.0)
+        self.host = build_host(extensions(self.rooms), name="loro-sync-test")
+        self.mcp = self.host.build().server
+
+    async def caller(self) -> Caller:
+        return self.who
+
+    async def call(self, tool: str, **arguments):
+        result = await self.mcp.call_tool(tool, arguments)
+        assert not result.is_error
+        return result.structured_content["result"]
+
+    def client(self, kind: str, room_id: str, token: str = "editor") -> RoomClient:
+        return RoomClient(self.url, kind, room_id, token=token, open_timeout=3.0)
+
+
+async def admit(request):
+    """`viewer` may only view; everybody else edits."""
+    return "view" if request.token == "viewer" else "update"
 
 
 @pytest.fixture
-def mcp(tmp_path, monkeypatch):
-    manager = TreeDocumentManager(
-        base_path=str(tmp_path), websocket_url="ws://localhost:1", auto_save_interval=3600
-    )
-    monkeypatch.setattr(server, "document_manager", manager)
-
-    async def no_room(model):
-        return None
-
-    monkeypatch.setattr(server, "_ensure_websocket_connection", no_room)
-    yield server
-    manager.shutdown()
+async def served():
+    server = RoomServer(MemoryStore(), admit=admit, autosave_delay=0.05, idle_timeout=0.5)
+    listener = await serve_websockets(server, "localhost", 0)
+    served = Served(listener, server)
+    yield served
+    await served.rooms.sessions.close()
+    listener.close()
+    await server.shutdown()
+    await listener.wait_closed()
 
 
-def parse(result: str) -> dict:
-    data = json.loads(result)
-    assert data["success"], data
-    return data
+async def until(condition, timeout=3.0):
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not condition():
+        if asyncio.get_running_loop().time() > deadline:
+            raise AssertionError("Condition not met in time")
+        await asyncio.sleep(0.005)
 
 
-def blocks(mcp, doc_id: str) -> list:
-    document = mcp._loro_tree_to_lexical_json(mcp.document_manager.get_document(doc_id))
-    return document["root"]["children"]
+async def refused(served, tool: str, **arguments) -> str:
+    with pytest.raises(ToolError) as caught:
+        await served.mcp.call_tool(tool, arguments)
+    return str(caught.value)
 
 
-def text_of(block: dict) -> str:
-    return "".join(c.get("text", "") for c in block.get("children", []) if c.get("type") == "text")
+# -- what is served
 
 
-def without_keys(node):
-    """The structure without Lexical keys, which every export mints afresh."""
-    if isinstance(node, dict):
-        return {k: without_keys(v) for k, v in node.items() if k != "__key"}
-    if isinstance(node, list):
-        return [without_keys(v) for v in node]
-    return node
+async def test_four_toolsets_of_tools_that_say_what_they_are(served):
+    assert sorted(toolset.name for toolset in served.host.declared_toolsets()) == [
+        "decks",
+        "documents",
+        "notebooks-sync",
+        "spreadsheets",
+    ]
+    built = served.host.build()
+    assert built.toolsets == {"decks", "documents", "notebooks-sync", "spreadsheets"}
+    tools = await built.server.list_tools()
+    assert len(tools) == len(built.tools) == 44
+    for tool in tools:
+        kind = tool.name.split("_", 1)[0]
+        assert kind in ("document", "deck", "spreadsheet", "notebook"), tool.name
+        assert tool.title and tool.annotations.title == tool.title, tool.name
+        assert "Returns" in tool.description, tool.name
+        said = tool.annotations
+        assert None not in (said.read_only_hint, said.destructive_hint, said.idempotent_hint), tool.name
+        assert said.open_world_hint is False, tool.name
+        assert "room_id" in tool.input_schema["required"], tool.name
+        for name, argument in tool.input_schema["properties"].items():
+            assert argument.get("description"), f"{tool.name}.{name}"
+        reads = tool.name.split("_", 1)[1].startswith(("read", "list", "get"))
+        assert said.read_only_hint is reads, tool.name
+        if reads:
+            assert said.idempotent_hint is True and said.destructive_hint is False, tool.name
 
 
-async def test_every_tool_is_registered(mcp):
-    names = {tool.name for tool in await mcp.mcp.list_tools()}
-    assert names == {
-        "list_documents",
-        "get_document",
-        "load_document",
-        "get_document_info",
-        "append_paragraph",
-        "insert_paragraph",
-        "insert_heading",
-        "insert_quote",
-        "insert_code_block",
-        "insert_jupyter_cell",
-        "insert_block",
-        "update_block_text",
-        "delete_block",
-        "save_document",
-    }
+async def test_a_url_picks_toolsets(served):
+    only = served.host.build(parse_selection("only=documents"))
+    assert only.toolsets == {"documents"} and len(only.tools) == 12
+    assert all(tool.name.startswith("document_") for tool in only.tools)
+    without = served.host.build(parse_selection("without=spreadsheets,decks"))
+    assert without.toolsets == {"documents", "notebooks-sync"}
 
 
-async def test_append_and_insert_paragraphs(mcp):
-    parse(await mcp.append_paragraph("doc", "first"))
-    parse(await mcp.append_paragraph("doc", "second"))
-    result = parse(await mcp.insert_paragraph("doc", 0, "before all"))
-    assert result["index"] == 0
-    kinds = [b["type"] for b in blocks(mcp, "doc")]
-    texts = [text_of(b) for b in blocks(mcp, "doc")]
-    assert texts[0] == "before all"
-    assert texts[-2:] == ["first", "second"]
-    assert all(k == "paragraph" for k in kinds[:1] + kinds[-2:])
+async def test_opt_in_rooms_serve_nothing_until_asked():
+    rooms = Rooms(locator=DirectLocator("ws://localhost:1"), default=False)
+    host = build_host(extensions(rooms), name="opt-in")
+    assert host.build().tools == ()
+    assert host.build(parse_selection("notebooks-sync")).toolsets == {"notebooks-sync"}
+    host.stop()
 
 
-async def test_an_index_past_the_end_appends(mcp):
-    parse(await mcp.append_paragraph("doc", "one"))
-    count = len(blocks(mcp, "doc"))
-    result = parse(await mcp.insert_paragraph("doc", 999, "last"))
-    assert result["index"] == count
-    assert text_of(blocks(mcp, "doc")[-1]) == "last"
+# -- documents
 
 
-async def test_heading_quote_and_code_blocks(mcp):
-    parse(await mcp.insert_heading("doc", -1, "Title", level=2))
-    parse(await mcp.insert_quote("doc", -1, "Said someone"))
-    parse(await mcp.insert_code_block("doc", -1, "print(1)", language="python"))
-    tail = blocks(mcp, "doc")[-3:]
-    assert [b["type"] for b in tail] == ["heading", "quote", "code"]
-    assert tail[0]["tag"] == "h2" and text_of(tail[0]) == "Title"
-    assert tail[2]["language"] == "python" and text_of(tail[2]) == "print(1)"
+async def test_document_tools_edit_what_a_second_client_sees(served):
+    async with served.client("document", "d1") as other:
+        document = DocumentModel(other.doc)
+        inserted = await served.call("document_insert_paragraph", room_id="d1", text="Hello")
+        assert inserted == {"index": 1, "inserted": 1, "total_blocks": 2}
+        await served.call("document_insert_heading", room_id="d1", text="Title", level=2, index=0)
+        await served.call("document_insert_quote", room_id="d1", text="Quoted")
+        await served.call("document_insert_code", room_id="d1", source="print(1)", language="python")
+        cell = await served.call("document_insert_jupyter_cell", room_id="d1", source="1 + 1")
+        assert cell["inserted"] == 2
+        await served.call(
+            "document_insert_block", room_id="d1", block={"type": "horizontalrule", "version": 1}, index=1
+        )
+        await until(lambda: len(document) == 8)
+        assert [block["type"] for block in document.blocks()] == [
+            "heading", "horizontalrule", "paragraph", "paragraph", "quote", "code", "jupyter-input", "jupyter-output",
+        ]
+        assert document.get_block(0)["tag"] == "h2"
+
+        read = await served.call("document_read", room_id="d1", limit=3)
+        assert read["total_blocks"] == 8 and read["next_offset"] == 3
+        assert read["blocks"][0] == {"index": 0, "type": "heading", "tag": "h2", "text": "Title"}
+        page = await served.call("document_read", room_id="d1", offset=6, format="lexical")
+        assert [each["index"] for each in page["blocks"]] == [6, 7] and "next_offset" not in page
+        assert page["blocks"][0]["block"]["type"] == "jupyter-input"
+
+        assert (await served.call("document_set_block_text", room_id="d1", index=3, text="Hello, all"))["text"] == "Hello, all"
+        assert (await served.call("document_read_block", room_id="d1", index=3))["block"]["children"][0]["text"] == "Hello, all"
+        await served.call("document_move_block", room_id="d1", from_index=3, to_index=0)
+        deleted = await served.call("document_delete_block", room_id="d1", index=2)
+        assert deleted["deleted"]["type"] == "horizontalrule" and deleted["total_blocks"] == 7
+        await until(lambda: len(document) == 7 and document.text().startswith("Hello, all\nTitle\n"))
+
+        assert "No block at index 40" in await refused(served, "document_delete_block", room_id="d1", index=40)
 
 
-async def test_heading_level_is_clamped(mcp):
-    parse(await mcp.insert_heading("doc", -1, "Deep", level=9))
-    assert blocks(mcp, "doc")[-1]["tag"] == "h6"
+# -- notebooks
 
 
-async def test_a_jupyter_cell_is_an_input_and_its_output(mcp):
-    result = parse(await mcp.insert_jupyter_cell("doc", -1, "x = 1", language="python"))
-    assert len(result["added_node_ids"]) == 2
-    cell_input, cell_output = blocks(mcp, "doc")[-2:]
-    assert cell_input["type"] == "jupyter-input" and text_of(cell_input) == "x = 1"
-    assert cell_output["type"] == "jupyter-output"
-    assert cell_output["jupyterInputNodeUuid"] == cell_input["jupyterInputNodeUuid"]
-    assert cell_output["source"] == "x = 1" and cell_output["outputs"] == []
+async def test_notebook_tools_edit_what_a_second_client_sees(served):
+    async with served.client("notebook", "n1") as other:
+        notebook = NotebookModel(other.doc)
+        first = await served.call("notebook_insert_cell", room_id="n1", source="import math")
+        assert first["index"] == 0 and first["total_cells"] == 1
+        second = await served.call("notebook_insert_cell", room_id="n1", source="# Title", cell_type="markdown", index=0)
+        third = await served.call("notebook_insert_cell", room_id="n1", source="print(math.pi)")
+        await until(lambda: notebook.cell_ids() == [second["id"], first["id"], third["id"]])
+
+        await served.call("notebook_set_cell_source", room_id="n1", cell=first["id"], source="import math\nimport os")
+        edited = await served.call(
+            "notebook_edit_cell_source", room_id="n1", cell=2, position=6, delete=7, insert="math.tau"
+        )
+        assert edited == {"id": third["id"], "length": len("print(math.tau)")}
+        await until(lambda: notebook.get_cell_source(third["id"]) == "print(math.tau)")
+        assert notebook.get_cell_source(first["id"]) == "import math\nimport os"
+
+        # What another peer writes, the tools read: outputs are not theirs to make.
+        notebook.append_output(third["id"], {"output_type": "stream", "name": "stdout", "text": "6.28\n" * 2000})
+        read = await served.call("notebook_read", room_id="n1", limit=2)
+        assert read["total_cells"] == 3 and read["next_offset"] == 2
+        assert read["cells"][1] == {
+            "index": 1, "id": first["id"], "cell_type": "code", "source": "import math\nimport os",
+            "execution_count": None, "outputs": 0,
+        }
+        async def outputs():
+            return (await served.call("notebook_read_cell", room_id="n1", cell=third["id"]))["outputs"]
+        await until_async(outputs)
+        cell = await served.call("notebook_read_cell", room_id="n1", cell=third["id"], max_output_chars=20)
+        assert cell["index"] == 2 and cell["source"] == "print(math.tau)"
+        assert cell["outputs"][0]["text"].startswith("6.28\n6.28\n") and "more characters" in cell["outputs"][0]["text"]
+        assert (await served.call("notebook_read_cell", room_id="n1", cell=2, include_outputs=False))["outputs"] == 1
+
+        moved = await served.call("notebook_move_cell", room_id="n1", cell=third["id"], to_index=0)
+        assert moved["index"] == 0
+        deleted = await served.call("notebook_delete_cell", room_id="n1", cell=second["id"])
+        assert deleted == {"deleted": {"id": second["id"], "cell_type": "markdown"}, "total_cells": 2}
+        await until(lambda: notebook.cell_ids() == [third["id"], first["id"]])
+
+        assert "No cell with id 'nope'" in await refused(served, "notebook_delete_cell", room_id="n1", cell="nope")
+        assert "No characters" in await refused(
+            served, "notebook_edit_cell_source", room_id="n1", cell=0, position=90, delete=1
+        )
 
 
-async def test_any_block_from_its_json(mcp):
-    block = {"type": "horizontalrule", "version": 1}
-    result = parse(await mcp.insert_block("doc", -1, json.dumps(block)))
-    assert result["type"] == "horizontalrule"
-    assert blocks(mcp, "doc")[-1]["type"] == "horizontalrule"
+async def until_async(read, timeout=3.0):
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not await read():
+        if asyncio.get_running_loop().time() > deadline:
+            raise AssertionError("Condition not met in time")
+        await asyncio.sleep(0.005)
 
 
-async def test_bad_block_json_is_reported(mcp):
-    data = json.loads(await mcp.insert_block("doc", -1, "{not json"))
-    assert not data["success"] and data["action"] == "insert_block"
+# -- decks
 
 
-async def test_update_text_keeps_the_block(mcp):
-    parse(await mcp.append_paragraph("doc", "draft"))
-    index = len(blocks(mcp, "doc")) - 1
-    before = len(blocks(mcp, "doc"))
-    result = parse(await mcp.update_block_text("doc", index, "final"))
-    assert result["type"] == "paragraph"
-    after = blocks(mcp, "doc")
-    assert len(after) == before and text_of(after[index]) == "final"
+async def test_deck_tools_edit_what_a_second_client_sees(served):
+    assert "room is empty" in await refused(served, "deck_read", room_id="k1")
+    async with served.client("deck", "k1") as other:
+        deck = DeckModel(other.doc)
+        deck.seed(DECK)
+        async def seeded():
+            try:
+                return await served.call("deck_read", room_id="k1")
+            except ToolError:
+                return None
+        await until_async(seeded)
+
+        read = await served.call("deck_read", room_id="k1", limit=1)
+        assert read["deck"] == {"title": "Review"} and read["total_slides"] == 2 and read["next_offset"] == 1
+        assert read["slides"] == [{"index": 0, "id": "intro", "type": "title", "title": "Review"}]
+        assert read["components"] == ["Bars"]
+        assert (await served.call("deck_read_slide", room_id="k1", slide=1))["slide"] == DECK["slides"][1]
+
+        added = await served.call(
+            "deck_insert_slide", room_id="k1", slide={"type": "statement", "statement": "Ship it"}, index=1
+        )
+        assert added["index"] == 1 and added["total_slides"] == 3
+        copy = await served.call("deck_duplicate_slide", room_id="k1", slide="points")
+        assert copy["index"] == 3
+        await served.call("deck_move_slide", room_id="k1", slide=copy["id"], to_index=0)
+        await served.call("deck_set_slide_field", room_id="k1", slide="points", path="items.2", value="Three")
+        field = await served.call("deck_set_slide_field", room_id="k1", slide="intro", path="title", value="The review")
+        assert field == {"id": "intro", "path": "title", "value": "The review"}
+        text = await served.call(
+            "deck_edit_slide_text", room_id="k1", slide="intro", path="subtitle", position=2, insert=" 2026"
+        )
+        assert text["text"] == "Q3 2026"
+        await served.call("deck_delete_slide_field", room_id="k1", slide="points", path="items.0")
+        await served.call("deck_set_meta_field", room_id="k1", path="title", value="Board review")
+        await served.call("deck_delete_slide", room_id="k1", slide=added["id"])
+        await until(lambda: deck.slide_ids() == [copy["id"], "intro", "points"] and deck.meta["title"] == "Board review")
+        assert deck.get_slide("intro") == {"id": "intro", "type": "title", "title": "The review", "subtitle": "Q3 2026"}
+        assert deck.get_slide("points")["items"] == ["Two", "Three"]
+        assert deck.get_slide(copy["id"])["items"] == ["One", "Two"]
+
+        assert (await served.call("deck_set_component", room_id="k1", component={"name": "Line", "code": "l"}))["added"]
+        assert (await served.call("deck_read_component", room_id="k1", name="Line")) == {"name": "Line", "code": "l"}
+        await served.call("deck_delete_component", room_id="k1", name="Bars")
+        await until(lambda: [each["name"] for each in deck.components()] == ["Line"])
+
+        assert "No slide with id 'gone'" in await refused(served, "deck_read_slide", room_id="k1", slide="gone")
+        assert "no text" in await refused(
+            served, "deck_edit_slide_text", room_id="k1", slide="intro", path="type", position=0
+        )
 
 
-async def test_update_text_refuses_a_decorator(mcp):
-    parse(await mcp.insert_jupyter_cell("doc", -1, "x = 1"))
-    index = len(blocks(mcp, "doc")) - 1  # the output
-    data = json.loads(await mcp.update_block_text("doc", index, "nope"))
-    assert not data["success"] and "jupyter-output" in data["error"]
+# -- spreadsheets
 
 
-async def test_delete_block(mcp):
-    parse(await mcp.append_paragraph("doc", "gone"))
-    index = len(blocks(mcp, "doc")) - 1
-    result = parse(await mcp.delete_block("doc", index))
-    assert result["total_blocks"] == index
-    assert all(text_of(b) != "gone" for b in blocks(mcp, "doc"))
+async def test_spreadsheet_tools_edit_what_a_second_client_sees(served):
+    assert "room is empty" in await refused(served, "spreadsheet_list_sheets", room_id="s1")
+    async with served.client("spreadsheet", "s1") as other:
+        other.write_meta()
+        workbook = SpreadsheetModel(other.doc)
+        (sheet,) = workbook.seed()
+        async def seeded():
+            try:
+                return await served.call("spreadsheet_list_sheets", room_id="s1")
+            except ToolError:
+                return None
+        await until_async(seeded)
+        assert (await served.call("spreadsheet_list_sheets", room_id="s1")) == {
+            "sheets": [{"id": sheet, "name": "Sheet1", "used_range": None}]
+        }
+        assert (await served.call("spreadsheet_read_range", room_id="s1"))["rows"] == []
+
+        written = await served.call(
+            "spreadsheet_set_cells", room_id="s1", rows=[["Item", "Price"], ["Tea", 3.5], ["Coffee", 4], [None, "=SUM(B2:B3)"]]
+        )
+        assert written == {"sheet": "Sheet1", "range": "A1:B4", "cells": 8}
+        await until(lambda: workbook.used_range() == "A1:B4")
+        assert workbook.get_cell(None, "B4") == "=SUM(B2:B3)"
+
+        await served.call("spreadsheet_insert_rows", room_id="s1", row=2, count=2)
+        await served.call("spreadsheet_set_cells", room_id="s1", rows=[["Milk", 1]], top_left="A2")
+        await served.call("spreadsheet_insert_columns", room_id="s1", column="B")
+        read = await served.call("spreadsheet_read_range", room_id="s1")
+        assert read["range"] == "A1:C6" and read["rows"] == [
+            ["Item", None, "Price"],
+            ["Milk", None, 1],
+            [None, None, None],
+            ["Tea", None, 3.5],
+            ["Coffee", None, 4],
+            [None, None, "=SUM(C4:C5)"],
+        ]
+        paged = await served.call("spreadsheet_read_range", room_id="s1", range="A1:C6", max_rows=2, formulas=False)
+        assert paged["range"] == "A1:C2" and paged["next_range"] == "A3:C6"
+        await served.call("spreadsheet_delete_rows", room_id="s1", row=3)
+        await served.call("spreadsheet_delete_columns", room_id="s1", column="B")
+        await until(lambda: workbook.read_range(None, "A1:B5") == [
+            ["Item", "Price"], ["Milk", 1], ["Tea", 3.5], ["Coffee", 4], [None, "=SUM(B3:B4)"],
+        ])
+
+        added = await served.call("spreadsheet_add_sheet", room_id="s1", name="Budget")
+        assert [each["name"] for each in added["sheets"]] == ["Sheet1", "Budget"]
+        await served.call("spreadsheet_set_cells", room_id="s1", rows=[["=Sheet1!B5"]], sheet="Budget")
+        await served.call("spreadsheet_rename_sheet", room_id="s1", sheet="Sheet1", name="Prices")
+        await until(lambda: [each["name"] for each in workbook.sheets()] == ["Prices", "Budget"])
+        await until(lambda: workbook.get_cell("Budget", "A1") == "=Prices!B5")
+
+        assert "No sheet 'Nope'" in await refused(served, "spreadsheet_read_range", room_id="s1", sheet="Nope")
+        assert "not a column" in await refused(served, "spreadsheet_insert_columns", room_id="s1", column="7")
 
 
-async def test_delete_out_of_range_is_reported(mcp):
-    parse(await mcp.append_paragraph("doc", "only"))
-    data = json.loads(await mcp.delete_block("doc", 42))
-    assert not data["success"] and "42" in data["error"]
+# -- read-only rooms, presence, sessions
 
 
-async def test_document_info_counts_blocks(mcp):
-    parse(await mcp.append_paragraph("doc", "a paragraph"))
-    parse(await mcp.insert_heading("doc", -1, "A heading"))
-    info = parse(await mcp.get_document_info("doc"))
-    assert info["block_types"]["paragraph"] >= 1 and info["block_types"]["heading"] == 1
-    assert info["total_blocks"] == len(blocks(mcp, "doc"))
-    assert any("A heading" in line for line in info["content_preview"])
+@pytest.mark.parametrize(
+    "kind, read, write",
+    [
+        ("document", ("document_read", {}), ("document_insert_paragraph", {"text": "no"})),
+        ("notebook", ("notebook_read", {}), ("notebook_insert_cell", {"source": "no"})),
+        ("deck", ("deck_read", {}), ("deck_insert_slide", {"slide": {"type": "title"}})),
+        ("spreadsheet", ("spreadsheet_read_range", {}), ("spreadsheet_set_cells", {"rows": [["no"]]})),
+    ],
+)
+async def test_a_read_only_room_reads_and_refuses_writes(served, kind, read, write):
+    async with served.client(kind, "r1") as owner:
+        if kind == "deck":
+            DeckModel(owner.doc).seed(DECK)
+        elif kind == "spreadsheet":
+            SpreadsheetModel(owner.doc).seed()
+        await owner.flush()
+        served.who = Caller(credential="viewer")
+        async def readable():
+            try:
+                return await served.call(read[0], room_id="r1", **read[1])
+            except ToolError:
+                return None
+        await until_async(readable)
+        version = owner.doc.oplog_vv.encode()
+        message = await refused(served, write[0], room_id="r1", **write[1])
+        assert f"You may only view the {kind} r1" in message and "nothing was changed" in message
+        (session,) = served.rooms.sessions._sessions.values()
+        assert session.read_only and session.client.access == "view"
+        await asyncio.sleep(0.05)
+        assert owner.doc.oplog_vv.encode() == version
+        assert (await served.call(f"{kind}_get_presence", room_id="r1"))["access"] == "view"
 
 
-async def test_get_and_load_return_the_document(mcp):
-    parse(await mcp.append_paragraph("doc", "here"))
-    got = parse(await mcp.get_document("doc"))
-    loaded = parse(await mcp.load_document("doc"))
-    assert without_keys(got["lexical_json"]) == without_keys(loaded["lexical_data"])
-    assert got["total_blocks"] == loaded["total_blocks"] == len(blocks(mcp, "doc"))
+async def test_the_agent_shows_in_the_room_where_it_edits(served):
+    async with served.client("notebook", "p1") as other:
+        other.set_presence({"cell": None})
+        await served.call("notebook_read", room_id="p1")
+        await until(lambda: len(other.peers()) == 1)
+        (agent,) = other.peers().values()
+        assert agent["user"]["id"] == "agent:ada" and agent["user"]["name"] == "Ada's agent" and agent["user"]["color"]
+        assert agent["kind"] == "notebook" and agent["selection"] is None
+        cell = await served.call("notebook_insert_cell", room_id="p1", source="x = 1")
+        await until(lambda: next(iter(other.peers().values()))["selection"] == {"cell": cell["id"]})
+        presence = await served.call("notebook_get_presence", room_id="p1")
+        assert presence["you"]["name"] == "Ada's agent" and presence["access"] == "update"
+        assert [peer["selection"] for peer in presence["peers"]] == [{"cell": None}]
+
+    async with served.client("deck", "p2") as other:
+        DeckModel(other.doc).seed(DECK)
+        await other.flush()
+        async def edited():
+            try:
+                return await served.call("deck_set_slide_field", room_id="p2", slide="points", path="items.0", value="1")
+            except ToolError:
+                return None
+        await until_async(edited)
+        await until(lambda: any(
+            peer["selection"] == {"slide": "points", "path": ["items", 0]} for peer in other.peers().values()
+        ))
 
 
-async def test_save_then_list(mcp):
-    parse(await mcp.append_paragraph("kept", "saved text"))
-    assert parse(await mcp.save_document("kept"))["saved"]
-    listing = parse(await mcp.list_documents())
-    assert "kept" in {d["doc_id"] for d in listing["documents"]}
-    assert "kept" in {d["doc_id"] for d in listing["open"]}
+async def test_a_caller_without_a_name_is_the_configured_agent(served):
+    served.rooms.sessions.agent_name = "Review bot"
+    served.who = Caller()
+    async with served.client("document", "p3") as other:
+        await served.call("document_read", room_id="p3")
+        await until(lambda: len(other.peers()) == 1)
+        (agent,) = other.peers().values()
+        assert agent["user"]["name"] == "Review bot" and agent["user"]["id"].startswith("agent-")
 
 
-def test_http_routes_reach_every_tool(mcp):
-    app = mcp.mcp.streamable_http_app()
-    client = TestClient(app)
-    listed = client.get("/tools/list").json()["tools"]
-    assert {t["name"] for t in listed} >= {"append_paragraph", "insert_jupyter_cell", "delete_block"}
-    assert all("input_schema" in t for t in listed)
-    reply = client.post(
-        "/", json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "append_paragraph", "arguments": {"doc_id": "http", "text": "via http"}}}
-    ).json()
-    assert reply["result"]["success"] and reply["result"]["total_blocks"] >= 1
-    legacy = client.post("/", json={"jsonrpc": "2.0", "id": 2, "method": "get_document_info", "params": {"doc_id": "http"}}).json()
-    assert legacy["result"]["total_blocks"] >= 1
-    unknown = client.post("/", json={"jsonrpc": "2.0", "id": 3, "method": "no_such_tool", "params": {}}).json()
-    assert unknown["error"]["code"] == -32601
+async def test_one_socket_per_room_and_caller_kept_between_calls(served):
+    sessions = served.rooms.sessions
+    await asyncio.gather(*(served.call("document_insert_paragraph", room_id="x1", text=str(n)) for n in range(5)))
+    for _ in range(10):
+        await served.call("document_read", room_id="x1")
+    assert sessions.opened == 1 and len(sessions) == 1
+    (session,) = sessions._sessions.values()
+    assert session.calls == 15 and session.client.connection_count == 1
+    assert len(served.server.get_room("document", "x1").connections) == 1
+    assert (await served.call("document_read", room_id="x1"))["total_blocks"] == 6
+    # Another room, another caller: a session each.
+    await served.call("notebook_read", room_id="x1")
+    served.who = Caller(credential="someone-else")
+    await served.call("document_read", room_id="x1")
+    assert sessions.opened == 3 and len(served.server.get_room("document", "x1").connections) == 2
+
+
+async def test_a_tool_call_is_one_update_on_the_wire(served):
+    async with served.client("document", "u1") as other:
+        await served.call("document_read", room_id="u1")
+        frames = []
+        receive = other._receive
+        other._receive = lambda frame: (frames.append(frame[0]), receive(frame))[1]
+        await served.call("document_insert_jupyter_cell", room_id="u1", source="1")
+        await until(lambda: len(DocumentModel(other.doc)) == 3)
+        await asyncio.sleep(0.05)
+        assert frames.count(0x03) == 1

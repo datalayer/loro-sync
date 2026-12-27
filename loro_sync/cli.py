@@ -1,67 +1,70 @@
 # Copyright (c) 2025-2026 Datalayer, Inc.
 # Distributed under the terms of the MIT License.
 
-"""
-Command line interface for the Loro Sync server
-CLI for pure WebSocket relay server
-"""
+"""`loro-sync-ws-server`: a room server for every kind, kept in a local directory."""
 
 import asyncio
 import logging
+import signal
+
 import click
-from .websocket.server import LoroWebSocketServer
+
+from .constants import DEFAULT_STORE_PATH, DEFAULT_WEBSOCKET_HOST, DEFAULT_WEBSOCKET_PORT
+from .rooms import LocalDirectoryStore, RoomServer, serve_websockets
+
+
+async def run(host: str, port: int, store: str, autosave_interval: float, idle_timeout: float) -> None:
+    server = RoomServer(
+        LocalDirectoryStore(store),
+        autosave_delay=min(2.0, autosave_interval),
+        autosave_max_delay=autosave_interval,
+        idle_timeout=idle_timeout,
+    )
+    listener = await serve_websockets(server, host, port)
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for name in ("SIGINT", "SIGTERM"):
+        try:
+            loop.add_signal_handler(getattr(signal, name), stop.set)
+        except (NotImplementedError, AttributeError):
+            pass
+    try:
+        await stop.wait()
+    finally:
+        listener.close()
+        await server.shutdown()
+        await listener.wait_closed()
 
 
 @click.command()
-@click.option("--port", "-p", default=3002, help="Port to run the server on (default: 3002)")
-@click.option("--host", "-h", default="localhost", help="Host to bind to (default: localhost)")
-@click.option("--log-level", "-l", default="INFO", 
-              type=click.Choice(["DEBUG", "INFO", "WARNING", "ERROR"], case_sensitive=False),
-              help="Logging level (default: INFO)")
-@click.option("--autosave-interval", "-a", default=60, help="Auto-save interval in seconds (default: 60)")
-def main(port: int, host: str, log_level: str, autosave_interval: int):
-    """
-    Start the Loro Sync WebSocket relay server for real-time collaboration.
-    
-    This server is now a pure WebSocket relay that delegates all 
-    document and ephemeral operations to LexicalModel. The server only handles:
-    - Client connections and WebSocket communication
-    - Message routing to LexicalModel methods  
-    - Broadcasting responses from LexicalModel events
-    
-    All Loro CRDT operations and ephemeral data management are handled by LexicalModel.
-    """
-    # Configure logging
+@click.option("--port", "-p", default=DEFAULT_WEBSOCKET_PORT, show_default=True, help="Port to listen on.")
+@click.option("--host", "-h", default=DEFAULT_WEBSOCKET_HOST, show_default=True, help="Host to bind to.")
+@click.option(
+    "--store", "-s", default=DEFAULT_STORE_PATH, show_default=True,
+    help="Directory the rooms are kept in: <store>/<kind>/<id>.loro and the canonical file beside it.",
+)
+@click.option(
+    "--autosave-interval", "-a", default=30.0, show_default=True,
+    help="Seconds a room that keeps changing may go unsaved. A room that goes quiet is saved after 2 seconds.",
+)
+@click.option("--idle-timeout", default=60.0, show_default=True, help="Seconds an empty room stays in memory.")
+@click.option(
+    "--log-level", "-l", default="INFO", show_default=True,
+    type=click.Choice(["DEBUG", "INFO", "WARNING", "ERROR"], case_sensitive=False),
+)
+def main(port: int, host: str, store: str, autosave_interval: float, idle_timeout: float, log_level: str) -> None:
+    """Serve Loro rooms of every kind (document, deck, spreadsheet, notebook)
+    at ws://HOST:PORT/<kind>/<id>."""
     level = getattr(logging, log_level.upper())
-    logging.basicConfig(
-        level=level,
-        format="%(asctime)s - %(levelname)s - %(message)s"
-    )
-    # The websockets library announces every connection at INFO; that is
-    # debug output here too.
+    logging.basicConfig(level=level, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+    # The websockets library announces every connection at INFO.
     if level > logging.DEBUG:
         logging.getLogger("websockets").setLevel(logging.WARNING)
-    
-    # Create and start the server
-    server = LoroWebSocketServer(
-        port=port,
-        host=host,
-        autosave_interval_sec=autosave_interval
-    )
-    
-    click.echo(f"Starting Loro Sync relay server on {host}:{port}")
-    click.echo(f"Log level: {log_level}")
-    click.echo(f"Auto-save interval: {autosave_interval} seconds")
-    click.echo("Pure WebSocket relay - all operations delegated to LexicalModel")
-    click.echo("Press Ctrl+C to stop the server")
-    
+    click.echo(f"Loro Sync room server on ws://{host}:{port}/<kind>/<id>, rooms kept in {store}")
     try:
-        asyncio.run(server.start())
+        asyncio.run(run(host, port, store, autosave_interval, idle_timeout))
     except KeyboardInterrupt:
-        click.echo("\nServer stopped by user")
-    except Exception as e:
-        click.echo(f"Server error: {e}")
-        raise click.ClickException(str(e))
+        pass
 
 
 if __name__ == "__main__":

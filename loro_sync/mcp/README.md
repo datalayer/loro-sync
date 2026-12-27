@@ -1,57 +1,23 @@
-# Loro Sync MCP Server
+# loro_sync.mcp
 
-An [MCP](https://modelcontextprotocol.io) server that reads and writes Lexical
-documents through their Loro collaboration rooms. Every tool takes a `doc_id`,
-which is the room's name: the server joins that room on the relay, so what a
-tool writes appears in every editor on the room as it happens, and what the
-editors write is what the tools read.
-
-Built on the `mcp` Python package (2.x) — `MCPServer` with the Streamable HTTP
-and stdio transports.
-
-## Running
+Tools for agents on the rooms of a loro-sync server, over
+[MCP](https://modelcontextprotocol.io): read and edit a document, a deck, a
+spreadsheet or a notebook while people have it open. Built on
+`reactor_mcp_server`: one extension and one toolset per kind (`documents`,
+`decks`, `spreadsheets`, `notebooks-sync`).
 
 ```bash
-# Streamable HTTP, beside a relay on ws://localhost:3002
-python -m loro_sync.mcp start --transport streamable-http --port 3001 \
-    --websocket-url ws://localhost:3002 --documents-path ./documents
-
-# stdio, for a client that spawns the server
-python -m loro_sync.mcp start --transport stdio --websocket-url ws://localhost:3002
+pip install "loro-sync[mcp]"
+loro-sync-mcp-server --websocket-url ws://localhost:3002   # http://localhost:3001/mcp
 ```
 
-The Streamable HTTP endpoint is `/mcp`. Two plain HTTP routes serve a client
-without an MCP SDK: `GET /tools/list` (the tools, with their input schemas)
-and `POST /` (JSON-RPC: `tools/list`, `tools/call` with `name` and
-`arguments`, or a tool's name as `method` with its arguments as `params`).
+The tools, the options, the door and how another host configures the rooms
+are in [docs/MCP.md](../../docs/MCP.md).
 
-## Tools
-
-Reading:
-
-- `list_documents` — the documents saved under the documents path, and the
-  ones open in memory with their room connection state.
-- `get_document` / `load_document` — the document as Lexical JSON.
-- `get_document_info` — block count, counts by block type, a text preview of
-  each block.
-
-Writing — a block is a top-level node of the document; `index` is its
-zero-based position, and a negative or too large index appends:
-
-- `append_paragraph`, `insert_paragraph` — a paragraph.
-- `insert_heading` (`level` 1–6), `insert_quote`, `insert_code_block`
-  (`language`) — the other text blocks.
-- `insert_jupyter_cell` — an executable cell: the input holding the `code`,
-  followed by its output.
-- `insert_block` — any block from its serialized Lexical JSON.
-- `update_block_text` — new text for the block at `index`, keeping the block.
-- `delete_block` — removes the block at `index`.
-- `save_document` — writes the document to the documents path.
-
-Every tool answers a JSON string with `success`, the `doc_id`, and what it
-did (`index`, `added_node_ids`, `total_blocks`…) or an `error`.
-
-## Tests
-
-`tests/test_mcp_tools.py` exercises every tool and the HTTP routes against a
-document manager in a temporary directory, without a relay.
+| Module | |
+| --- | --- |
+| `locator.py` | `RoomLocator`: where a room lives for a caller. `DirectLocator` (one URL), `DoorLocator` (a door answers the endpoint and the token) |
+| `sessions.py` | `RoomSessions`: one `RoomClient` per room and caller, kept while used, closed when idle |
+| `extension.py` | `Rooms` (the configuration the four extensions share) and `KindExtension`, the base of the four |
+| `documents.py`, `decks.py`, `spreadsheets.py`, `notebooks.py` | the tools of each kind |
+| `__main__.py` | the `loro-sync-mcp-server` command |

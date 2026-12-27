@@ -3,41 +3,16 @@
  * Distributed under the terms of the MIT License.
  */
 
-/*
- * Copyright (c) 2021-Present Datalayer, Inc.
- *
- * MIT License
- */
-
 /**
- * The example's entry point.
- *
- * Mounts {@link LoroExample} inside Primer's theme provider. The editor and
- * everything around it come from `@datalayer/docs`, which brings
- * its own plugins, nodes and styles — so there is nothing to set up here
- * beyond a root and a theme.
+ * The playground's entry point: mounts {@link Playground} inside the theme
+ * provider.
  *
  * @module demo
  */
 
-/*
-  Prism, before anything that highlights code.
-
-  `@lexical/code` reads `window.Prism` at import time, so this has to come
-  first — the same import `@datalayer/docs`'s own examples make.
-*/
-import '@datalayer/jupyter-react/lib/css/PrismCss';
-
-/*
-  The editor's own styles: the theme classes, the toolbar, the debug tree
-  view. @datalayer/docs's examples import them the same way; without them
-  the page is bare text.
-*/
-import '@datalayer/docs/style/index.css';
-
 import { createRoot } from 'react-dom/client';
 import { DatalayerThemeProvider } from '@datalayer/primer-addons';
-import { LoroExample } from './example/LoroExample';
+import { Playground } from './example/Playground';
 
 /** Runtime errors, in Vite's own overlay rather than only in the console. */
 const showErrorOverlay = (err: unknown) => {
@@ -55,6 +30,6 @@ window.addEventListener('unhandledrejection', ({ reason }) =>
 
 createRoot(document.getElementById('root') as HTMLElement).render(
   <DatalayerThemeProvider colorMode="light">
-    <LoroExample />
+    <Playground />
   </DatalayerThemeProvider>,
 );

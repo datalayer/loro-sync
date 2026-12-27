@@ -1,0 +1,381 @@
+/*
+ * Copyright (c) 2025-2026 Datalayer, Inc.
+ * Distributed under the terms of the MIT License.
+ */
+
+/**
+ * A relay for development and tests (Node): rooms of any kind, kept in
+ * memory, speaking the binary protocol. The production server is the Python
+ * package; this one follows the same contract so a client cannot tell.
+ */
+
+import http from 'node:http';
+import type { IncomingMessage } from 'node:http';
+import { EphemeralStore, LoroDoc, VersionVector } from 'loro-crdt';
+import { WebSocketServer, type WebSocket } from 'ws';
+import { type Kind, isKind, readMeta, writeMeta } from '../core/kinds';
+import { initNotebook } from '../notebook/NotebookModel';
+import {
+  CloseCode,
+  MessageType,
+  PONG_FRAME,
+  decodeFrame,
+  encodeError,
+  encodeFrame,
+  encodeWelcome,
+  isEmptyVersion,
+  parseRoomPath,
+} from '../core/protocol';
+
+export type RelayAccess = { readOnly?: boolean };
+
+export type RelayAuthorize = (request: {
+  kind: Kind;
+  id: string;
+  token: string | null;
+  request: IncomingMessage;
+}) => RelayAccess | false | Promise<RelayAccess | false>;
+
+export type RelayOptions = {
+  /** Refuse a connection without `?token=` (close 4001). Default false. */
+  requireToken?: boolean;
+  /** Decide who may join, and whether read-only. Default: everyone, read-write. */
+  authorize?: RelayAuthorize;
+  /**
+   * What a new room holds, after the relay's own seed: `meta` for a document
+   * and a notebook, and an empty notebook root. A deck and a spreadsheet
+   * start empty: their clients own the schema and seed the room, `meta` included.
+   */
+  seed?: (doc: LoroDoc, kind: Kind, id: string) => void;
+  /** A peer silent for this long is dropped from presence, ms. Default 30 000. */
+  presenceTimeoutMs?: number;
+  /** How often each connection is checked, ms. Default 30 000. */
+  pingIntervalMs?: number;
+};
+
+type Connection = { readOnly: boolean; presenceKeys: Set<string>; alive: boolean };
+
+export class RelayRoom {
+  readonly kind: Kind;
+  readonly id: string;
+  readonly doc: LoroDoc;
+  readonly presence: EphemeralStore;
+  readonly connections = new Map<WebSocket, Connection>();
+  /** The snapshot sent to a client that has nothing, kept until the document changes. */
+  private snapshot: Uint8Array | null = null;
+
+  constructor(kind: Kind, id: string, options: RelayOptions) {
+    this.kind = kind;
+    this.id = id;
+    this.doc = new LoroDoc();
+    if (kind === 'document' || kind === 'notebook') {
+      writeMeta(this.doc, kind);
+    }
+    if (kind === 'notebook') {
+      initNotebook(this.doc);
+    }
+    options.seed?.(this.doc, kind, id);
+    this.doc.commit();
+    this.presence = new EphemeralStore(options.presenceTimeoutMs ?? 30_000);
+    // What the relay itself changes in presence (a peer that left) goes to everyone.
+    this.presence.subscribeLocalUpdates((bytes) => {
+      this.broadcast(encodeFrame(MessageType.PRESENCE, bytes), null);
+    });
+  }
+
+  snapshotBytes(): Uint8Array {
+    if (!this.snapshot) {
+      this.snapshot = this.doc.export({ mode: 'snapshot' });
+    }
+    return this.snapshot;
+  }
+
+  import(update: Uint8Array): void {
+    this.doc.import(update);
+    this.snapshot = null;
+  }
+
+  broadcast(frame: Uint8Array, except: WebSocket | null): void {
+    for (const socket of this.connections.keys()) {
+      if (socket !== except && socket.readyState === socket.OPEN) {
+        socket.send(frame);
+      }
+    }
+  }
+
+  destroy(): void {
+    this.presence.destroy();
+  }
+}
+
+export class Relay {
+  /** The rooms by `<kind>/<id>`. */
+  readonly rooms = new Map<string, RelayRoom>();
+  private readonly options: RelayOptions;
+
+  constructor(options: RelayOptions = {}) {
+    this.options = options;
+  }
+
+  /** The room of a kind and id, when it exists. */
+  getRoom(kind: Kind, id: string): RelayRoom | undefined {
+    return this.rooms.get(`${kind}/${id}`);
+  }
+
+  /** The room of a kind and id, created when it does not exist. */
+  room(kind: Kind, id: string): RelayRoom {
+    const key = `${kind}/${id}`;
+    let room = this.rooms.get(key);
+    if (!room) {
+      room = new RelayRoom(kind, id, this.options);
+      this.rooms.set(key, room);
+    }
+    return room;
+  }
+
+  /** Take a WebSocket that just connected. */
+  async handleConnection(socket: WebSocket, request: IncomingMessage): Promise<void> {
+    const url = request.url ?? '';
+    const path = parseRoomPath(url);
+    const token = new URLSearchParams(url.split('?')[1] ?? '').get('token');
+    // Frames that come while access is being decided wait here.
+    const early: Uint8Array[] = [];
+    const buffer = (data: unknown) => early.push(asBytes(data));
+    socket.on('message', buffer);
+
+    if (!path || !isKind(path.kind)) {
+      socket.close(CloseCode.UNKNOWN_KIND, 'unknown kind');
+      return;
+    }
+    if (this.options.requireToken && !token) {
+      socket.close(CloseCode.NO_TOKEN, 'no token');
+      return;
+    }
+    const kind = path.kind;
+    let access: RelayAccess | false = {};
+    if (this.options.authorize) {
+      try {
+        access = await this.options.authorize({ kind, id: path.id, token, request });
+      } catch {
+        access = false;
+      }
+    }
+    if (access === false) {
+      socket.close(CloseCode.REFUSED, 'refused');
+      return;
+    }
+    const room = this.room(kind, path.id);
+
+    const connection: Connection = {
+      readOnly: access.readOnly === true,
+      presenceKeys: new Set(),
+      alive: true,
+    };
+    room.connections.set(socket, connection);
+    // The first frame: what this connection may do.
+    socket.send(encodeWelcome({ access: connection.readOnly ? 'view' : 'update', kind }));
+
+    const interval = setInterval(() => {
+      if (!connection.alive) {
+        socket.terminate();
+        return;
+      }
+      connection.alive = false;
+      socket.ping();
+    }, this.options.pingIntervalMs ?? 30_000);
+    socket.on('pong', () => {
+      connection.alive = true;
+    });
+
+    const onMessage = (data: unknown, isBinary?: boolean) => {
+      connection.alive = true;
+      if (isBinary === false) {
+        socket.send(encodeError({ code: 'invalid', message: 'Text frames are not part of the protocol.' }));
+        return;
+      }
+      this.receive(room, socket, connection, asBytes(data));
+    };
+    socket.off('message', buffer);
+    socket.on('message', onMessage);
+    socket.on('close', () => {
+      clearInterval(interval);
+      room.connections.delete(socket);
+      for (const key of connection.presenceKeys) {
+        room.presence.delete(key);
+      }
+    });
+    socket.on('error', () => {
+      socket.terminate();
+    });
+    for (const bytes of early) {
+      this.receive(room, socket, connection, bytes);
+    }
+  }
+
+  /** Close every connection and forget every room. */
+  close(): void {
+    for (const room of this.rooms.values()) {
+      for (const socket of room.connections.keys()) {
+        socket.terminate();
+      }
+      room.destroy();
+    }
+    this.rooms.clear();
+  }
+
+  private receive(room: RelayRoom, socket: WebSocket, connection: Connection, bytes: Uint8Array): void {
+    if (bytes.length === 0) {
+      socket.send(encodeError({ code: 'invalid', message: 'Empty frame.' }));
+      return;
+    }
+    const { type, payload } = decodeFrame(bytes);
+    switch (type) {
+      case MessageType.SYNC_REQUEST: {
+        try {
+          if (isEmptyVersion(payload)) {
+            socket.send(encodeFrame(MessageType.SYNC_SNAPSHOT, room.snapshotBytes()));
+          } else {
+            const theirs = VersionVector.decode(payload);
+            const order = room.doc.oplogVersion().compare(theirs);
+            if (order === undefined || order > 0) {
+              socket.send(
+                encodeFrame(MessageType.UPDATE, room.doc.export({ mode: 'update', from: theirs })),
+              );
+            }
+          }
+          socket.send(encodeFrame(MessageType.SYNC_DONE, room.doc.oplogVersion().encode()));
+        } catch (error) {
+          socket.send(encodeError({ code: 'invalid', message: `Unreadable version: ${messageOf(error)}` }));
+        }
+        break;
+      }
+      case MessageType.UPDATE: {
+        if (connection.readOnly) {
+          socket.send(encodeError({ code: 'read_only', message: 'This connection may not edit the room.' }));
+          break;
+        }
+        try {
+          room.import(payload);
+        } catch (error) {
+          socket.send(encodeError({ code: 'invalid', message: `Unreadable update: ${messageOf(error)}` }));
+          break;
+        }
+        // A room its clients seed says its kind with the first update: it must be the room's.
+        const meta = readMeta(room.doc);
+        if (meta && meta.kind !== room.kind) {
+          socket.send(
+            encodeError({
+              code: 'kind_mismatch',
+              message: `Room ${room.id} is a ${room.kind}, not a ${meta.kind}.`,
+            }),
+          );
+          // The update is already in the document: the room is dropped.
+          for (const other of room.connections.keys()) {
+            other.close(CloseCode.REFUSED, 'kind mismatch');
+          }
+          this.rooms.delete(`${room.kind}/${room.id}`);
+          room.destroy();
+          break;
+        }
+        // The frame as it came: no decoding, no encoding.
+        room.broadcast(bytes, socket);
+        break;
+      }
+      case MessageType.PRESENCE: {
+        const off = room.presence.subscribe((event) => {
+          for (const key of event.added) {
+            connection.presenceKeys.add(key);
+          }
+          for (const key of event.updated) {
+            connection.presenceKeys.add(key);
+          }
+        });
+        try {
+          room.presence.apply(payload);
+        } catch (error) {
+          socket.send(encodeError({ code: 'invalid', message: `Unreadable presence: ${messageOf(error)}` }));
+          off();
+          break;
+        }
+        off();
+        room.broadcast(bytes, socket);
+        break;
+      }
+      case MessageType.PRESENCE_REQUEST:
+        socket.send(encodeFrame(MessageType.PRESENCE, room.presence.encodeAll()));
+        break;
+      case MessageType.PING:
+        socket.send(payload.length === 0 ? PONG_FRAME : encodeFrame(MessageType.PONG, payload));
+        break;
+      case MessageType.PONG:
+        break;
+      default:
+        socket.send(encodeError({ code: 'invalid', message: `Unknown frame type ${type}.` }));
+    }
+  }
+}
+
+function asBytes(data: unknown): Uint8Array {
+  if (data instanceof Uint8Array) {
+    return data;
+  }
+  if (data instanceof ArrayBuffer) {
+    return new Uint8Array(data);
+  }
+  if (Array.isArray(data)) {
+    return Buffer.concat(data as Buffer[]);
+  }
+  return new Uint8Array(0);
+}
+
+function messageOf(error: unknown): string {
+  return String((error as Error)?.message ?? error);
+}
+
+export type RelayServer = {
+  relay: Relay;
+  port: number;
+  /** The base URL to give `joinRoom`. */
+  url: string;
+  close(): Promise<void>;
+};
+
+/** Start an HTTP server whose every WebSocket upgrade is a room of the relay. */
+export function startRelayServer(
+  options: RelayOptions & { port?: number; host?: string } = {},
+): Promise<RelayServer> {
+  const { port = 3002, host = 'localhost', ...relayOptions } = options;
+  const relay = new Relay(relayOptions);
+  const sockets = new WebSocketServer({ noServer: true });
+  const server = http.createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'text/plain' });
+    response.end('loro-sync relay');
+  });
+  server.on('upgrade', (request, socket, head) => {
+    sockets.handleUpgrade(request, socket, head, (ws) => {
+      void relay.handleConnection(ws, request);
+    });
+  });
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, () => {
+      const address = server.address() as { port: number };
+      resolve({
+        relay,
+        port: address.port,
+        url: `ws://${host}:${address.port}`,
+        close: () =>
+          new Promise<void>((done) => {
+            relay.close();
+            // Every socket, also one a room no longer counts.
+            for (const socket of sockets.clients) {
+              socket.terminate();
+            }
+            sockets.close();
+            server.close(() => done());
+            server.closeAllConnections?.();
+          }),
+      });
+    });
+  });
+}
