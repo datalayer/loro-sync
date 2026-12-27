@@ -97,11 +97,11 @@ async def test_four_toolsets_of_tools_that_say_what_they_are(served):
     assert sorted(toolset.name for toolset in served.host.declared_toolsets()) == [
         "decks",
         "documents",
-        "notebooks-loro",
+        "notebooks",
         "spreadsheets",
     ]
     built = served.host.build()
-    assert built.toolsets == {"decks", "documents", "notebooks-loro", "spreadsheets"}
+    assert built.toolsets == {"decks", "documents", "notebooks", "spreadsheets"}
     tools = await built.server.list_tools()
     assert len(tools) == len(built.tools) == 44
     for tool in tools:
@@ -126,14 +126,14 @@ async def test_a_url_picks_toolsets(served):
     assert only.toolsets == {"documents"} and len(only.tools) == 12
     assert all(tool.name.startswith("document_") for tool in only.tools)
     without = served.host.build(parse_selection("without=spreadsheets,decks"))
-    assert without.toolsets == {"documents", "notebooks-loro"}
+    assert without.toolsets == {"documents", "notebooks"}
 
 
 async def test_opt_in_rooms_serve_nothing_until_asked():
     rooms = Rooms(locator=DirectLocator("ws://localhost:1"), default=False)
     host = build_host(extensions(rooms), name="opt-in")
     assert host.build().tools == ()
-    assert host.build(parse_selection("notebooks-loro")).toolsets == {"notebooks-loro"}
+    assert host.build(parse_selection("notebooks")).toolsets == {"notebooks"}
     host.stop()
 
 

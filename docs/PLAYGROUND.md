@@ -32,7 +32,7 @@ npm run server:py:mcp       # loro-sync-mcp-server on http://localhost:3001/mcp,
 Open the playground with `?mcp` (`http://localhost:3000/?mcp#document`): each
 tab gets a menu of the [MCP server](MCP.md)'s tools for its kind. The menu
 connects to `http://localhost:3001/mcp?only=<toolset>` (`documents`,
-`notebooks-loro`, `decks`, `spreadsheets`), lists the tools, and calls the
+`notebooks`, `decks`, `spreadsheets`), lists the tools, and calls the
 chosen one with `room_id` set to the playground's room. Required arguments
 are asked; optional ones are left out, so an insert without `index` appends.
 The result shown is the call's `structuredContent.result`, or the tool's

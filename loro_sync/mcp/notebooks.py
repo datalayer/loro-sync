@@ -1,7 +1,7 @@
 # Copyright (c) 2025-2026 Datalayer, Inc.
 # Distributed under the terms of the MIT License.
 
-"""The `notebooks-loro` toolset: read and edit a notebook's cells. Nothing here
+"""The `notebooks` toolset: read and edit a notebook's cells. Nothing here
 runs a cell: executing code is the job of a Jupyter MCP server."""
 
 from __future__ import annotations

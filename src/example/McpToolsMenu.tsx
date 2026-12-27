@@ -39,7 +39,7 @@ export const TOOLSETS: Record<Kind, string> = {
   document: 'documents',
   deck: 'decks',
   spreadsheet: 'spreadsheets',
-  notebook: 'notebooks-loro',
+  notebook: 'notebooks',
 };
 
 type Property = { type?: string; default?: unknown; anyOf?: Array<{ type?: string }> };

@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.0
+
+- The notebook MCP toolset is renamed from `notebooks-loro` to `notebooks`,
+  the name of the Jupyter MCP server's default toolset, which opens shared
+  notebooks in Loro. A host that loads both still offers one toolset. The
+  old name is gone: `only=notebooks-loro` names nothing. The entry point
+  `loro-sync-notebooks` and the tools `notebook_*` keep their names.
+
 ## 2.1.0
 
 Many peers editing one room at once: the time for all to agree and the bytes

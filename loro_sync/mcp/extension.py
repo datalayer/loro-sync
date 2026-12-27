@@ -24,15 +24,15 @@ from ..protocol import KIND_DECK, KIND_DOCUMENT, KIND_NOTEBOOK, KIND_SPREADSHEET
 from .locator import DirectLocator, DoorLocator, RoomLocator, RoomUnavailable
 from .sessions import ORIGIN, Admit, Caller, ReadOnlyRoom, RoomSession, RoomSessions
 
-# The toolset of each kind. A notebook's is `notebooks-loro`: its tools
+# The toolset of each kind. A notebook's is `notebooks`: its tools
 # edit the notebook in its Loro room and run nothing. The Jupyter MCP
-# server on Loro names its toolset the same way, so a host that loads both
-# offers one toolset, with the tools that run cells in it.
+# server names its default toolset, the one on Loro, the same way, so a host
+# that loads both offers one toolset, with the tools that run cells in it.
 TOOLSETS: Dict[str, str] = {
     KIND_DOCUMENT: "documents",
     KIND_DECK: "decks",
     KIND_SPREADSHEET: "spreadsheets",
-    KIND_NOTEBOOK: "notebooks-loro",
+    KIND_NOTEBOOK: "notebooks",
 }
 
 # A deployment that keeps its rooms elsewhere than a URL in the environment

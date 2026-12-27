@@ -4,7 +4,7 @@ Tools for agents on the rooms of a loro-sync server, over
 [MCP](https://modelcontextprotocol.io): read and edit a document, a deck, a
 spreadsheet or a notebook while people have it open. Built on
 `reactor_mcp_server`: one extension and one toolset per kind (`documents`,
-`decks`, `spreadsheets`, `notebooks-loro`).
+`decks`, `spreadsheets`, `notebooks`).
 
 ```bash
 pip install "loro-sync[mcp,formulas]"
