@@ -119,7 +119,14 @@ export class RelayRoom {
     }
   }
 
+  /** True once the room was dropped: its presence store refuses any use from then on. */
+  destroyed = false;
+
   destroy(): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.destroyed = true;
     this.presence.destroy();
   }
 }
@@ -220,6 +227,9 @@ export class Relay {
     socket.on('close', () => {
       clearInterval(interval);
       room.connections.delete(socket);
+      if (room.destroyed) {
+        return;
+      }
       for (const key of connection.presenceKeys) {
         room.presence.delete(key);
       }
@@ -244,6 +254,10 @@ export class Relay {
   }
 
   private receive(room: RelayRoom, socket: WebSocket, connection: Connection, bytes: Uint8Array): void {
+    if (room.destroyed) {
+      // A frame that was on its way when the room was dropped.
+      return;
+    }
     if (bytes.length === 0) {
       socket.send(encodeError({ code: 'invalid', message: 'Empty frame.' }));
       return;
