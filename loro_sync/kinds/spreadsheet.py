@@ -24,17 +24,26 @@ race):
 
 The workbook's clients own this schema: the server keeps the room's snapshot
 and seeds nothing. `SpreadsheetModel` reads and edits a room the way they do:
-sheets, cells by A1 reference (values and formulas), rows and columns
-inserted and deleted. It has no formula engine: a formula cell's result is
-computed by each client and is not in the room.
+the seed of an empty room, sheets, cells by A1 reference (values and
+formulas), rows and columns inserted and deleted.
+
+The seed is the same whoever writes it: the workbook's own sheet ids, root
+containers of fixed names, cells under the implicit ids of their positions.
+Two peers that seed one workbook in the same instant write the same thing;
+only the list of sheets then names each sheet twice, which every reader
+counts once and whoever may write repairs (`SpreadsheetModel.repair`).
+
+A formula cell's result is computed by each client and is not in the room.
+Here it is computed on demand by `FormulaEngine` (`spreadsheet_formulas.py`,
+the `formulas` extra), and kept until a cell it reads changes.
 """
 
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-from loro import LoroDoc, LoroMap
+from loro import LoroDoc, LoroMap, LoroMovableList
 
 from ..protocol import KIND_SPREADSHEET, write_meta
 from .document import _Batch
@@ -43,6 +52,10 @@ SHEETS_LIST = "sheets"
 
 # The limits of a sheet, as the cells model's.
 DEFAULT_LIMITS = {"rows": 1_048_576, "cols": 16_384}
+
+# What an empty room starts from when its workbook is kept nowhere else: the
+# cells model's new workbook, in the `.cells` format.
+BLANK_WORKBOOK: Dict[str, Any] = {"version": 1, "sheets": [{"id": "s1", "name": "Sheet1", "rows": {}}]}
 
 Value = Any  # int, float, str, bool, None, or {"error": code}
 Position = Tuple[int, int]  # (row, column), 0-based
@@ -370,6 +383,12 @@ def tokenize(text: str) -> List[Tuple[str, str]]:
     return tokens
 
 
+def _is_reference(text: str) -> bool:
+    """Whether a text is one cell or one range, a sheet before it or not."""
+    kinds = [kind for kind, each in tokenize(text) if kind != "whitespace" and not (kind == "operator" and each == ":")]
+    return bool(kinds) and kinds.count("ref") in (1, 2) and all(kind in ("ref", "sheet") for kind in kinds)
+
+
 ###############################################################################
 # Model
 
@@ -399,6 +418,7 @@ class SpreadsheetModel:
         self.peer = str(self.doc.peer_id)
         self._counter: Optional[int] = None
         self._batching = 0
+        self._engine: Any = None
 
     # -- transactions
 
@@ -450,14 +470,146 @@ class SpreadsheetModel:
         """Whether the room holds a workbook: False for one nobody seeded yet."""
         return len(self.doc.get_movable_list(SHEETS_LIST)) > 0
 
-    def seed(self, names: Iterable[str] = ("Sheet1",)) -> List[str]:
-        """Write empty sheets into an empty room, with the room's `meta`.
-        Returns their ids."""
+    def seed(self, workbook: Optional[Dict[str, Any]] = None) -> List[str]:
+        """Write a workbook (the `.cells` format: ``{"version": 1, "sheets",
+        "styles"?}``) into an empty room, with the room's `meta`: what the
+        workbook's editor does when it is first in, operation for operation.
+        Without a workbook, a blank one. Returns the ids of its sheets."""
         if self.seeded:
             raise ValueError("The room already holds a workbook")
+        if workbook is None:
+            workbook = BLANK_WORKBOOK
+        sheets = workbook.get("sheets") if isinstance(workbook, dict) else None
+        if not isinstance(sheets, list) or not sheets:
+            raise ValueError("A workbook needs at least one sheet")
+        ids: List[str] = []
+        names: List[str] = []
+        for sheet in sheets:
+            if not isinstance(sheet, dict) or not isinstance(sheet.get("id"), str) or not sheet["id"]:
+                raise ValueError("A sheet of a workbook needs an id")
+            if not isinstance(sheet.get("name"), str) or not sheet["name"].strip():
+                raise ValueError("A sheet needs a name")
+            if sheet["id"] in ids or sheet["name"].lower() in names:
+                raise ValueError(f"Two sheets are named or identified alike: {sheet['name']!r}")
+            ids.append(sheet["id"])
+            names.append(sheet["name"].lower())
+        styles = workbook.get("styles") or [{}]
         write_meta(self.doc, KIND_SPREADSHEET)
-        with self.batch():
-            return [self.add_sheet(name) for name in names]
+        listed = self.doc.get_movable_list(SHEETS_LIST)
+        # The sheets first: a formula of one names the others.
+        for sheet in sheets:
+            listed.push(sheet["id"])
+            held = self._sheet_map(sheet["id"])
+            held.insert("name", sheet["name"])
+            held.insert("frozen", sheet.get("frozen") or {"rows": 0, "cols": 0})
+        for sheet in sheets:
+            self._seed_sheet(sheet, styles)
+        self.commit()
+        return ids
+
+    def _seed_sheet(self, sheet: Dict[str, Any], styles: List[Any]) -> None:
+        """A sheet of the `.cells` format into its containers: every index
+        under its implicit id, every reference in id form."""
+        sheet_id = sheet["id"]
+        source = sheet.get("dataSource")
+        if source is not None:
+            self._sheet_map(sheet_id).insert(
+                "dataSource",
+                {
+                    "id": source["id"],
+                    "r": implicit_id(source["row"]),
+                    "c": implicit_id(source["col"]),
+                    "rows": source["rows"],
+                    "cols": source["cols"],
+                },
+            )
+        table = self._cells(sheet_id)
+        for row, held in (sheet.get("rows") or {}).items():
+            for column, cell in (held.get("cells") or {}).items():
+                stored: Dict[str, Any] = {}
+                if cell.get("f") is not None:
+                    stored["f"] = self._to_id_form(cell["f"], sheet_id)
+                elif "v" in cell:
+                    stored["v"] = cell["v"]
+                if cell.get("s"):
+                    stored["s"] = styles[cell["s"]]
+                table.insert(f"{implicit_id(int(row))}.{implicit_id(int(column))}", stored)
+        for axis in ("rows", "cols"):
+            sizes = self.doc.get_map(f"sizes-{axis}:{sheet_id}")
+            for index, pixels in ((sheet.get("sizes") or {}).get(axis) or {}).items():
+                sizes.insert(implicit_id(int(index)), pixels)
+            hidden = self.doc.get_map(f"hidden-{axis}:{sheet_id}")
+            for index in (sheet.get("hidden") or {}).get(axis) or []:
+                hidden.insert(implicit_id(index), True)
+        merges = self.doc.get_map(f"merges:{sheet_id}")
+        for zone in sheet.get("merges") or []:
+            corners = {
+                "r0": implicit_id(zone["top"]),
+                "c0": implicit_id(zone["left"]),
+                "r1": implicit_id(zone["bottom"]),
+                "c1": implicit_id(zone["right"]),
+            }
+            merges.insert(f"{corners['r0']}.{corners['c0']}", corners)
+        charts = self.doc.get_map(f"charts:{sheet_id}")
+        for chart in (sheet.get("charts") or {}).values():
+            self._seed_chart(charts.insert_container(chart["id"], LoroMap()), chart, sheet_id)
+        code = self.doc.get_map(f"code:{sheet_id}")
+        for ref, held in (sheet.get("code") or {}).items():
+            row, column = parse_cell(ref)
+            code.insert(f"{implicit_id(row)}.{implicit_id(column)}", held)
+
+    def _seed_chart(self, held: LoroMap, chart: Dict[str, Any], sheet_id: str) -> None:
+        """A chart field by field, its anchor on ids, its series a movable
+        list of references in id form."""
+        for name in ("type", "variant", "title", "legend", "axes", "labels"):
+            if chart.get(name) is not None:
+                held.insert(name, chart[name])
+        data = chart.get("data") or {}
+        for name in ("by", "headers", "blanks"):
+            if data.get(name) is not None:
+                held.insert(name, data[name])
+        anchor = chart["anchor"]
+        if anchor.get("kind") != "absolute":
+
+            def corner(at: Dict[str, Any]) -> Dict[str, Any]:
+                return {"r": implicit_id(at["row"]), "c": implicit_id(at["col"]), "dx": at["dx"], "dy": at["dy"]}
+
+            if anchor["kind"] == "cell":
+                anchor = {"kind": "cell", "from": corner(anchor["from"]), "width": anchor["width"], "height": anchor["height"]}
+            else:
+                anchor = {"kind": "cells", "from": corner(anchor["from"]), "to": corner(anchor["to"])}
+        held.insert("anchor", anchor)
+        series = held.insert_container("series", LoroMovableList())
+        for index, each in enumerate(data.get("series") or []):
+            out: Dict[str, Any] = {"values": self._to_id_form(each["values"], sheet_id)}
+            if each.get("name") is not None:
+                # A name that is a reference is stored on ids; one that is text stays text.
+                out["name"] = self._to_id_form(each["name"], sheet_id) if _is_reference(each["name"]) else each["name"]
+            for name in ("categories", "x"):
+                if each.get(name) is not None:
+                    out[name] = self._to_id_form(each[name], sheet_id)
+            for name in ("type", "axis", "color"):
+                if each.get(name) is not None:
+                    out[name] = each[name]
+            series.insert(index, out)
+
+    def repair(self) -> int:
+        """A sheet id listed more than once (two peers seeding at once)
+        keeps its first entry: the same entries dropped whoever does it.
+        Returns how many were dropped."""
+        listed = self.doc.get_movable_list(SHEETS_LIST)
+        seen: set = set()
+        extra: List[int] = []
+        for index, each in enumerate(listed.get_value()):
+            if each in seen:
+                extra.append(index)
+            else:
+                seen.add(each)
+        for index in reversed(extra):
+            listed.delete(index, 1)
+        if extra:
+            self.commit()
+        return len(extra)
 
     def sheet_ids(self) -> List[str]:
         """The ids of the sheets, in tab order."""
@@ -647,13 +799,24 @@ class SpreadsheetModel:
         columns = [column for _, column in cells]
         return range_ref(min(rows), min(columns), max(rows), max(columns))
 
+    @property
+    def engine(self) -> Any:
+        """The formula engine of this workbook, made when first asked for."""
+        if self._engine is None:
+            from .spreadsheet_formulas import FormulaEngine
+
+            self._engine = FormulaEngine(self)
+        return self._engine
+
     def read_range(self, sheet: Optional[str], ref: str, *, formulas: bool = True) -> List[List[Value]]:
         """The cells of a range, row by row. With `formulas`, a formula cell
-        reads as typed (``"=SUM(A1:A3)"``); without, only stored values are
-        read and a formula cell is None (its result is not in the room)."""
+        reads as typed (``"=SUM(A1:A3)"``); without, as its result, computed
+        here (``{"error": "#DIV/0!"}`` for one that fails)."""
         sheet_id = self.sheet_id(sheet)
         top, left, bottom, right = parse_range(ref)
         self._check_inside(bottom, right)
+        if not formulas:
+            return self.engine.values(sheet_id, top, left, bottom, right)
         rows = self._order(sheet_id, "rows")
         columns = self._order(sheet_id, "cols")
         orders = {(sheet_id, "rows"): rows, (sheet_id, "cols"): columns}
@@ -668,7 +831,7 @@ class SpreadsheetModel:
                 if not isinstance(stored, dict):
                     line.append(None)
                 elif "f" in stored:
-                    line.append("=" + self._from_id_form(stored["f"], sheet_id, orders) if formulas else None)
+                    line.append("=" + self._from_id_form(stored["f"], sheet_id, orders))
                 else:
                     line.append(stored.get("v"))
             out.append(line)
@@ -819,6 +982,7 @@ class SpreadsheetModel:
 
 __all__ = [
     "AxisOrder",
+    "BLANK_WORKBOOK",
     "DEFAULT_LIMITS",
     "SpreadsheetModel",
     "cell_ref",

@@ -25,15 +25,8 @@ Path = Annotated[
     Field(description="Where in the slide, as a dotted path of keys and indexes: `title`, `items.2`, `left.blocks.0.content`."),
 ]
 
-UNSEEDED = (
-    "This deck's room is empty: nobody has opened the deck in its editor yet, and the editor is what "
-    "loads it. Open it there, then call again."
-)
-
 
 def _model(session: RoomSession) -> Any:
-    if not session.model.seeded:
-        raise ValueError(UNSEEDED)
     return session.model
 
 
@@ -48,6 +41,7 @@ def _outline(index: int, slide: Dict[str, Any]) -> Dict[str, Any]:
 
 class DecksExtension(KindExtension):
     kind = KIND_DECK
+    seeds = True
     description = "Read and edit a collaborative slide deck with the people who have it open."
     instructions = (
         "A deck is a list of slides, each with an id that stays its own while slides move, and each an "

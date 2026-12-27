@@ -26,7 +26,13 @@ array is held under the key of its array):
 | any other string, a number, a boolean, null       | a plain value             |
 
 The deck's clients own this schema: the server keeps the room's snapshot and
-seeds nothing. `DeckModel` reads and edits a room the way they do.
+seeds nothing. `DeckModel` reads and edits a room the way they do, the seed
+of an empty room included.
+
+Two peers that find a room empty in the same instant each make a root. The
+deck is then the root with the lowest id (lowest peer, then lowest counter),
+the same for everybody; the others are ignored by every reader and deleted
+by whoever may write (`DeckModel.repair`). Slides are never doubled.
 """
 
 from __future__ import annotations
@@ -59,6 +65,9 @@ TEXT_KEYS = frozenset(
         "diagram", "columns", "values", "alt", "display", "note",
     }
 )
+
+# What an empty room starts from when its deck is kept nowhere else.
+BLANK_DECK: Dict[str, Any] = {"deck": {"title": "Untitled"}, "slides": []}
 
 Slide = Dict[str, Any]
 SlideRef = Union[int, str]
@@ -271,16 +280,31 @@ class DeckModel:
         roots = self.tree.roots
         if not roots:
             raise ValueError("The room holds no deck yet: seed it first")
-        if len(roots) > 1:
-            raise ValueError(f"The room holds {len(roots)} decks: it was seeded more than once")
-        return roots[0]
+        # Seeded twice in the same instant: the deck is the root everybody picks.
+        return min(roots, key=lambda root: (root.peer, root.counter))
 
-    def seed(self, spec: Dict[str, Any]) -> Dict[str, Any]:
+    def repair(self) -> int:
+        """Delete the roots that are not the deck (a second seed made in the
+        same instant): the same ones whoever does it. Returns how many."""
+        roots = self.tree.roots
+        if len(roots) < 2:
+            return 0
+        deck = self.root_id
+        others = [root for root in roots if (root.peer, root.counter) != (deck.peer, deck.counter)]
+        for root in others:
+            self.tree.delete(root)
+        self.commit()
+        return len(others)
+
+    def seed(self, spec: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Write a deck (``{"deck", "slides", "components"?}``) into an empty
-        room, with the room's `meta`. Slides without an id get one. Returns
-        the deck as the room holds it."""
+        room, with the room's `meta`: what the deck's editor does when it is
+        first in. Without a deck, a blank one. Slides without an id get one.
+        Returns the deck as the room holds it."""
         if self.seeded:
             raise ValueError("The room already holds a deck")
+        if spec is None:
+            spec = BLANK_DECK
         if not isinstance(spec, dict) or not isinstance(spec.get("deck"), dict):
             raise ValueError("A deck needs a 'deck' object")
         slides = [self._with_id(slide) for slide in spec.get("slides") or []]
@@ -594,6 +618,7 @@ def _copy(value: Any) -> Any:
 
 
 __all__ = [
+    "BLANK_DECK",
     "DECK_COMPONENTS",
     "DECK_TREE",
     "OPAQUE_KEYS",

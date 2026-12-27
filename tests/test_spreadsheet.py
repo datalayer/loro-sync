@@ -67,8 +67,9 @@ def test_sheets_and_cells_read_by_a1_reference():
         ["Coffee", 4, None],
         [None, "=SUM(B2:B3)", "='Other data'!$A$1*2"],
     ]
-    # Without formulas: only what is stored as a value.
-    assert model.read_range("Sheet1", "B3:C4", formulas=False) == [[4, None], [None, None]]
+    # Without formulas: a formula cell as its result.
+    pytest.importorskip("formulas")
+    assert model.read_range("Sheet1", "B3:C4", formulas=False) == [[4, None], [7.5, 42]]
     assert model.get_cell("s1", "b2") == 3.5 and model.get_cell("s2", "A1") == 21
     assert model.read_range(None, "J10") == [[None]]
 

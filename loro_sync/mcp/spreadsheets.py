@@ -25,15 +25,8 @@ Sheet = Annotated[
 # The most cells one read returns.
 MAX_CELLS = 5000
 
-UNSEEDED = (
-    "This spreadsheet's room is empty: nobody has opened the spreadsheet in its editor yet, and the "
-    "editor is what loads it. Open it there, then call again."
-)
-
 
 def _model(session: RoomSession) -> Any:
-    if not session.model.seeded:
-        raise ValueError(UNSEEDED)
     return session.model
 
 
@@ -45,12 +38,13 @@ def _column(column: str) -> int:
 
 class SpreadsheetsExtension(KindExtension):
     kind = KIND_SPREADSHEET
+    seeds = True
     description = "Read and edit a collaborative spreadsheet with the people who have it open."
     instructions = (
         "Cells are named as in a spreadsheet (B3, A1:C10), rows by their number from 1, columns by their "
-        "letters. A value starting with `=` is a formula. Formula results are computed by the "
-        "spreadsheet's editor and are not readable here: a formula cell reads as its formula. Every edit "
-        "is seen at once by everybody who has the spreadsheet open."
+        "letters. A value starting with `=` is a formula: spreadsheet_read_range reads it with its result, "
+        "or with the error it fails with (`#DIV/0!`, `#REF!`, `#NAME?`, `#CYCLE!`). Every edit is seen at "
+        "once by everybody who has the spreadsheet open."
     )
 
     def tools(self) -> Sequence[ToolSpec]:
@@ -77,7 +71,7 @@ class SpreadsheetsExtension(KindExtension):
             ] = None,
             formulas: Annotated[
                 bool,
-                Field(description="True: a formula cell reads as its formula (`=SUM(A1:A3)`). False: it reads as null, only stored values are returned."),
+                Field(description="True: a formula cell reads as an object, its `formula` (`=SUM(A1:A3)`) and its `value`, or its `error` when it fails. False: values only, a formula cell as its result."),
             ] = True,
             max_rows: Annotated[int, Field(description="The most rows to return.", ge=1)] = 200,
         ) -> Dict[str, Any]:
@@ -85,22 +79,25 @@ class SpreadsheetsExtension(KindExtension):
 
             Returns the `sheet` name, the `range` returned, its `rows` (a
             list of rows, each a list of cell values; null for an empty
-            cell), and `next_range` when the range asked for goes on.
+            cell), and `next_range` when the range asked for goes on. A
+            formula cell is `{"formula", "value"}`, or `{"formula", "error"}`
+            when it fails; a value that is an error is `{"error"}`.
             """
             async with self.read(room_id) as session:
                 model = _model(session)
                 sheet_id = model.sheet_id(sheet)
-                asked = range or model.used_range(sheet_id)
+                asked = range or model.engine.used_range(sheet_id)
                 if asked is None:
                     return {"sheet": model.sheet_name(sheet_id), "range": None, "rows": []}
                 top, left, bottom, right = parse_range(asked)
+                model._check_inside(bottom, right)
                 width = right - left + 1
                 rows = max(1, min(max_rows, MAX_CELLS // width))
                 last = min(bottom, top + rows - 1)
                 out: Dict[str, Any] = {
                     "sheet": model.sheet_name(sheet_id),
                     "range": range_ref(top, left, last, right),
-                    "rows": model.read_range(sheet_id, range_ref(top, left, last, right), formulas=formulas),
+                    "rows": model.engine.values(sheet_id, top, left, last, right, formulas=formulas),
                 }
                 if last < bottom:
                     out["next_range"] = range_ref(last + 1, left, bottom, right)

@@ -323,7 +323,7 @@ async def test_spreadsheet_tools_edit_what_a_second_client_sees(served):
             [None, None, None],
             ["Tea", None, 3.5],
             ["Coffee", None, 4],
-            [None, None, "=SUM(C4:C5)"],
+            [None, None, {"formula": "=SUM(C4:C5)", "value": 7.5}],
         ]
         paged = await served.call("spreadsheet_read_range", room_id="s1", range="A1:C6", max_rows=2, formulas=False)
         assert paged["range"] == "A1:C2" and paged["next_range"] == "A3:C6"

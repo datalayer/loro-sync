@@ -22,7 +22,7 @@ of the Jupyter MCP server, which a host may load beside this one.
 ## Install and run
 
 ```bash
-pip install "loro-sync[mcp]"
+pip install "loro-sync[mcp,formulas]"
 
 # The rooms: a loro-sync server on ws://localhost:3002
 loro-sync-ws-server
@@ -76,11 +76,34 @@ not a value) leaves the room as it was: its edits are undone before anything
 is sent, and travel with what undoes them in one update, so nobody ever
 holds half of a call.
 
-A deck or a spreadsheet nobody opened yet is empty, and its tools say so
-instead of writing into it: the editor seeds a room from the saved file, and
-would adopt an agent's empty deck in its place. Open it in its editor once.
+### An empty room
+
 Documents and notebooks are seeded by the room server, so their tools work on
-a room nobody opened.
+a room nobody opened. A deck or a spreadsheet room starts empty and is seeded
+by whoever is first in: the editor writes into it the deck or the workbook it
+loaded. The tools do the same when an agent is first in. A call that finds
+the room empty asks `Rooms.seed` what the room starts from, writes it the way
+the editor does, then goes on; every later call finds the room seeded and
+asks nothing.
+
+| `Rooms.seed` | An empty deck or spreadsheet room |
+| --- | --- |
+| a function `(kind, room_id, caller)` | starts from what it answers: a deck (`{"deck", "slides", "components"}`) or a workbook in the `.cells` format (`{"version": 1, "sheets", "styles"}`), the content the editor would load; `None` for a blank one |
+| `blank_seed` | starts blank: a deck with no slide, a workbook with one empty sheet. For rooms whose content is kept nowhere else. `loro-sync-mcp-server` uses it for rooms at a URL |
+| not given | is refused, with an error that says to open it in its editor. Behind a door this is what `loro-sync-mcp-server` does: what is saved elsewhere is only known to the deployment, and a blank seed would take its place in every editor |
+
+The seed is the editor's, so an editor that joins later finds its deck or its
+workbook and seeds nothing. An editor and an agent that find the room empty
+in the same instant both seed it, and the room still holds one deck or one
+workbook: a workbook's seed is the same operations whoever writes it (the
+workbook's sheet ids, fixed container names, cells under the ids of their
+positions), and of two deck roots everybody reads the one with the lowest id.
+What is left double (a sheet listed twice, the other deck root) is removed by
+the next write tool, as by the editors.
+
+Only a caller who may write seeds. One who may only view an empty room is
+told so by the read tools, and refused by the write tools as in any read-only
+room; the room stays empty.
 
 ### Where rooms live
 
@@ -152,6 +175,7 @@ def rooms() -> Rooms:
         caller=caller,
         admit=my_admission,      # once when a room opens; raises RoomUnavailable to refuse
         authorize=my_rule,       # at every call, in memory; raises to refuse a read or a write
+        seed=my_saved_content,   # once when a deck or spreadsheet room is found empty: what it starts from
         default=False,           # the toolsets are served to the clients that name them
     )
 ```
@@ -164,9 +188,10 @@ In Python, without entry points:
 
 ```python
 from reactor_mcp_server import build_host
-from loro_sync.mcp import DirectLocator, Rooms, extensions
+from loro_sync.mcp import DirectLocator, Rooms, blank_seed, extensions
 
-host = build_host(extensions(Rooms(locator=DirectLocator("ws://localhost:3002"))), name="my-server")
+rooms = Rooms(locator=DirectLocator("ws://localhost:3002"), seed=blank_seed)
+host = build_host(extensions(rooms), name="my-server")
 ```
 
 ## Tools
@@ -235,7 +260,7 @@ or a formula starting with `=`.
 | Tool | Arguments | Returns |
 | --- | --- | --- |
 | `spreadsheet_list_sheets` | | `sheets`: each with `id`, `name`, `used_range` |
-| `spreadsheet_read_range` | `sheet`, `range` (omitted: the used range), `formulas=True`, `max_rows=200` | `sheet`, `range`, `rows` (a list of rows of values), and `next_range` while there is more |
+| `spreadsheet_read_range` | `sheet`, `range` (omitted: the used range), `formulas=True`, `max_rows=200` | `sheet`, `range`, `rows` (a list of rows of cells), and `next_range` while there is more |
 | `spreadsheet_set_cells` | `rows` (a list of rows of values), `top_left="A1"`, `sheet` | `sheet`, the `range` written, the number of `cells` |
 | `spreadsheet_insert_rows` | `row` (1-based, as on the sheet), `count=1`, `sheet` | `sheet`, the `rows` inserted (`first`, `count`) |
 | `spreadsheet_delete_rows` | `row`, `count=1`, `sheet` | `sheet`, the `deleted` rows (`first`, `count`) |
@@ -245,11 +270,51 @@ or a formula starting with `=`.
 | `spreadsheet_rename_sheet` | `sheet`, `name` | the sheet's `id` and `name`; the formulas that name it follow |
 | `spreadsheet_get_presence` | | who is in the room |
 
-A formula reads back as it was typed, moved with the rows and columns
-inserted or deleted since. The server has no formula engine: what a formula
-computes is on each client's screen and is not in the room, so a formula cell
-reads as its formula (`formulas=True`) or as nothing (`formulas=False`).
 `null` in `spreadsheet_set_cells` clears a cell and keeps its style.
+
+#### Formulas
+
+A formula reads back as it was typed, moved with the rows and columns
+inserted or deleted since, and with its result:
+
+| A cell of `rows` | |
+| --- | --- |
+| `null`, a number, a text, a boolean | an empty cell, a value |
+| `{"formula": "=SUM(B1:B2)", "value": 7.5}` | a formula and its result |
+| `{"formula": "=A1/B1", "error": "#DIV/0!"}` | a formula that fails, and how |
+| `{"error": "#N/A"}` | a value that is an error |
+
+With `formulas=False` a formula cell is its result alone (`7.5`, or
+`{"error": "#DIV/0!"}`).
+
+A result is not in the room: each editor computes its own, and so does the
+server, with the [`formulas`](https://pypi.org/project/formulas/) library
+(the `formulas` extra; without it, reading a formula cell is an error that
+says to install it). Errors are the spreadsheet's: `#DIV/0!`, `#VALUE!`,
+`#REF!` (a row, a column or a sheet that is gone), `#NAME?` (a function that
+is not computed here), `#CYCLE!` (a formula that reads itself, on every cell
+of the cycle), `#ERROR!` (not a formula).
+
+What a read costs:
+
+- Nothing is computed until a cell is read. Reading a formula cell computes
+  it and the formula cells it reads, each once, and nothing else of the
+  sheet.
+- A result is kept for the room, with the cells it read. An edit, by a tool
+  or by anybody in the room, drops the results that read the changed cells,
+  and those that read them in turn; the others are kept. Rows or columns
+  inserted or deleted, a sheet added or renamed, or more than 256 cells
+  changed at once drop them all. What is dropped is computed when next read.
+- A formula is compiled without its references, so a column filled down with
+  one formula is compiled once.
+- One call computes at most 20 000 formulas and visits at most 2 000 000
+  cells for them; past that it fails and says to read a smaller range. What
+  it computed is kept, so the smaller reads go on from there.
+
+What differs from the editor: a formula that returns an array reads as its
+first value (nothing spills); a whole column or row (`A:A`) is read up to its
+last cell with content; `INDIRECT`, `OFFSET` and the functions that answer a
+cell's address (`ROW`, `COLUMN`, `CELL`) read `#NAME?`.
 
 ### `notebooks-sync`
 

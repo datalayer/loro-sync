@@ -28,6 +28,7 @@ from .extension import (
     TOKEN_ENV,
     WEBSOCKET_URL_ENV,
     Rooms,
+    blank_seed,
 )
 from .locator import DirectLocator, DoorLocator, RoomLocator
 
@@ -95,7 +96,14 @@ def rooms_of(arguments: argparse.Namespace) -> Rooms:
         locator = DoorLocator(arguments.door_url)
     else:
         locator = DirectLocator(arguments.websocket_url or DEFAULT_WEBSOCKET_URL, arguments.token or None)
-    return Rooms(locator=locator, agent_name=arguments.agent_name, idle_timeout=arguments.idle_timeout)
+    return Rooms(
+        locator=locator,
+        # Rooms at one URL keep their content themselves: an empty one starts
+        # blank. What is behind a door may be saved elsewhere: left to its editor.
+        seed=None if arguments.door_url else blank_seed,
+        agent_name=arguments.agent_name,
+        idle_timeout=arguments.idle_timeout,
+    )
 
 
 def main(argv: Optional[List[str]] = None) -> None:

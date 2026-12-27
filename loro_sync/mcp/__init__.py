@@ -25,7 +25,9 @@ from .extension import (
     TOOLSETS,
     KindExtension,
     Rooms,
+    Seed,
     access_token_caller,
+    blank_seed,
     discover_rooms,
 )
 from .locator import DirectLocator, DoorLocator, RoomLocation, RoomLocator, RoomUnavailable
@@ -80,8 +82,10 @@ __all__ = [
     "RoomSessions",
     "RoomUnavailable",
     "Rooms",
+    "Seed",
     "SpreadsheetsExtension",
     "access_token_caller",
+    "blank_seed",
     "decks",
     "discover_rooms",
     "documents",

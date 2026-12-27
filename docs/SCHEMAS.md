@@ -23,9 +23,9 @@ Lexical JSON (no `__key`).
 ## `spreadsheet`
 
 The schema of `@datalayer/cells`. The server seeds nothing and keeps the
-snapshot only: the first client seeds the room. Root containers only (two
-peers creating one nested container at once would race); `<id>` is a sheet
-id.
+snapshot only: the first client seeds the room, with the workbook it loaded.
+Root containers only (two peers creating one nested container at once would
+race); `<id>` is a sheet id.
 
 | Container | Type | Holds |
 | --- | --- | --- |
@@ -38,16 +38,39 @@ id.
 A formula is stored without its `=` and in id form: each reference names
 the ids of its column and row (`⟦$col|$row⟧`), so a row inserted above by
 another peer moves it and a deleted one turns it into `#REF!`. A formula's
-result is computed by each client and is not in the room.
+result is computed by each client and is not in the room: in Python,
+`SpreadsheetModel.read_range(..., formulas=False)` computes it when it is
+read (the `formulas` extra).
+
+The seed is the same whoever writes it, so two clients that find the room
+empty in the same instant leave one workbook. For a workbook in the `.cells`
+format (`SpreadsheetModel.seed(workbook)` writes what `@datalayer/cells`
+does):
+
+- a sheet keeps the id it has in the workbook (`s1` for a new workbook's
+  only sheet), pushed onto `sheets`;
+- row and column indexes are written under their implicit ids, references
+  in id form, a cell's style whole (not its index in the style table);
+- a formula's cached value is not written.
+
+Only `sheets` then names each sheet twice. Every reader counts an id once,
+and whoever may write deletes the later entries (`SpreadsheetModel.repair`).
 
 ## `deck`
 
 The schema of `@datalayer/decks`. The server seeds nothing and keeps the
-snapshot only: the first client seeds the room.
+snapshot only: the first client seeds the room, with the deck it loaded
+(`DeckModel.seed(spec)` writes what `@datalayer/decks` does).
+
+Two clients that find the room empty in the same instant each make a root
+node. The deck is then the root with the lowest id (lowest peer, then lowest
+counter): every reader reads that one and ignores the others, and whoever may
+write deletes the others (`DeckModel.repair`). Slides are never doubled.
+Components are keyed by name, so the two seeds' components are one set.
 
 | Container | Type | Holds |
 | --- | --- | --- |
-| `deck` | `LoroTree`, fractional indexes | Exactly one root node, whose data map has one key, `deck`: the deck's meta. Its children are the slides, in order; a slide's data map is the slide, key by key. A slide's `id` is a plain string, mandatory and unique in the deck |
+| `deck` | `LoroTree`, fractional indexes | One root node (see above for two), whose data map has one key, `deck`: the deck's meta. Its children are the slides, in order; a slide's data map is the slide, key by key. A slide's `id` is a plain string, mandatory and unique in the deck |
 | `components` | `LoroMap` | One `LoroMap` per component, by name: the component's fields and `order` (components read in ascending `order`, then by name) |
 
 How a value is stored depends on the key it is held under (an element of an

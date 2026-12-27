@@ -62,6 +62,19 @@ async def access_token_caller() -> Caller:
 # Refuses a call, in memory: raises with the sentence the agent reads.
 Authorize = Callable[[RoomSession, str], None]
 
+# What an empty room of a kind its clients seed (a deck, a spreadsheet)
+# starts from, for a kind, a room id and a caller: the content its editor
+# would load into it (a deck `{"deck", "slides", "components"?}`, a workbook
+# in the `.cells` format), or None for a blank one. Raises `RoomUnavailable`
+# with the sentence the agent reads when the content cannot be had.
+Seed = Callable[[str, str, Caller], Awaitable[Optional[Dict[str, Any]]]]
+
+
+async def blank_seed(kind: str, room_id: str, caller: Caller) -> Optional[Dict[str, Any]]:
+    """The seed of rooms whose content is kept nowhere else: an empty room
+    starts blank."""
+    return None
+
 
 @dataclass
 class Rooms:
@@ -75,6 +88,11 @@ class Rooms:
             it returns is the session's `admission`.
         authorize: called at every tool call with the session and `read` or
             `write`, in memory; raises to refuse.
+        seed: what an empty deck or spreadsheet room starts from, asked once
+            when a tool call finds the room empty: the content its editor
+            would load (see `Seed`). `blank_seed` where rooms are the only
+            place their content is kept. Without one, the tools refuse an
+            empty room: seeding it blank would hide what is saved elsewhere.
         default: whether the toolsets are served to a client whose URL names
             none. Off, a client asks for them (``/mcp?documents,decks``).
     """
@@ -83,6 +101,7 @@ class Rooms:
     caller: Callable[[], Awaitable[Caller]] = access_token_caller
     admit: Optional[Admit] = None
     authorize: Optional[Authorize] = None
+    seed: Optional[Seed] = None
     default: bool = True
     agent_name: str = "Agent"
     idle_timeout: float = 300.0
@@ -101,7 +120,9 @@ class Rooms:
     @classmethod
     def from_environment(cls, environ: Optional[Mapping[str, str]] = None) -> "Rooms":
         """Rooms at `LORO_SYNC_WEBSOCKET_URL` (a local `loro-sync-ws-server`
-        by default), or behind the door at `LORO_SYNC_DOOR_URL`.
+        by default), or behind the door at `LORO_SYNC_DOOR_URL`. An empty
+        deck or spreadsheet room at the URL starts blank; behind a door it is
+        left to its editor.
 
         The toolsets are opt-in: this configures the extensions a host
         discovered beside its own, and a host that merely has loro-sync
@@ -116,6 +137,9 @@ class Rooms:
             locator = DirectLocator(websocket_url or DEFAULT_WEBSOCKET_URL, (environ.get(TOKEN_ENV) or "").strip() or None)
         return cls(
             locator=locator,
+            # Rooms at one URL keep their content themselves; what is behind
+            # a door may be saved elsewhere, which only its deployment knows.
+            seed=None if door else blank_seed,
             default=False,
             agent_name=(environ.get(AGENT_NAME_ENV) or "").strip() or "Agent",
             idle_timeout=float(environ.get(IDLE_TIMEOUT_ENV) or 300.0),
@@ -164,6 +188,10 @@ class KindExtension(McpExtension):
     kind: str = ""
     description: str = ""
     instructions: str = ""
+    # The kind's clients seed its rooms (a deck, a spreadsheet): an empty
+    # one is seeded here as they would, and its model has `seeded`, `seed`
+    # and `repair`.
+    seeds: bool = False
 
     def __init__(self, rooms: Rooms):
         self.rooms = rooms
@@ -203,11 +231,50 @@ class KindExtension(McpExtension):
             raise ToolError(str(error)) from error
         return session
 
+    async def _load(self, session: RoomSession, action: str) -> None:
+        """Seed an empty room of a kind its clients seed, the way its editor
+        does when it is first in: with what `Rooms.seed` answers, by a caller
+        who may write. An editor that joins later finds the room seeded; one
+        that seeds in the same instant writes what converges with this (see
+        the kind's model). Costs nothing once the room holds something."""
+        if not self.seeds or session.model.seeded:
+            return
+        named = f"This {self.kind}'s room is empty"
+        if self.rooms.seed is None:
+            raise ToolError(
+                f"{named}: nobody has opened the {self.kind} in its editor yet, and this server is not told "
+                "what an empty room starts from. Open it there, then call again."
+            )
+        writes = not session.read_only
+        if writes and action == READ and self.rooms.authorize is not None:
+            try:
+                self.rooms.authorize(session, WRITE)
+            except ValueError:
+                writes = False
+        if not writes:
+            raise ToolError(
+                f"{named} and you may only view it: it is loaded by the first who may edit it, in its "
+                "editor or with these tools. There is nothing to read yet."
+            )
+        try:
+            content = await self.rooms.seed(self.kind, session.room_id, await self.rooms.caller())
+        except (RoomUnavailable, ValueError) as error:
+            raise ToolError(str(error)) from error
+        async with session.lock:
+            if session.model.seeded:
+                return  # somebody's seed arrived meanwhile
+            with _refusals(), session.client.transaction(ORIGIN), session.model.batch():
+                session.model.seed(content)
+            await session.client.flush(self.rooms.open_timeout)
+
     @asynccontextmanager
-    async def read(self, room_id: str) -> AsyncIterator[RoomSession]:
+    async def read(self, room_id: str, *, load: bool = True) -> AsyncIterator[RoomSession]:
         """The session to read from: its `model` is the synced document.
-        Nothing is committed."""
+        Nothing is committed, but the seed of an empty room (`_load`);
+        `load=False` reads the room without its content (who is in it)."""
         session = await self._session(room_id, READ)
+        if load:
+            await self._load(session, READ)
         with _refusals():
             yield session
 
@@ -222,8 +289,12 @@ class KindExtension(McpExtension):
             session.require_write()
         except ReadOnlyRoom as error:
             raise ToolError(str(error)) from error
+        await self._load(session, WRITE)
         async with session.lock:
             with _refusals(), session.client.transaction(ORIGIN), session.model.batch():
+                if self.seeds:
+                    # What two seeds made in the same instant left double.
+                    session.model.repair()
                 yield session
             await session.client.flush(self.rooms.open_timeout)
 
@@ -238,7 +309,7 @@ class KindExtension(McpExtension):
         )
 
     async def get_presence(self, room_id: str) -> Dict[str, Any]:
-        async with self.read(room_id) as session:
+        async with self.read(room_id, load=False) as session:
             client = session.client
             peers: List[Dict[str, Any]] = []
             for peer_id, state in sorted(client.peers().items()):
@@ -281,8 +352,10 @@ __all__ = [
     "Authorize",
     "KindExtension",
     "Rooms",
+    "Seed",
     "access_token_caller",
     "annotations",
+    "blank_seed",
     "discover_rooms",
     "page",
 ]
