@@ -10,7 +10,7 @@ does, and what it never does:
 | Several commits in one task | Exported once from the version before the first of them, sent as one frame. With `flush: 'frame'`, once per animation frame. |
 | A reconnect | The client sends its version vector; the server answers with the updates since, the client with what the server lacks. The document does not travel again. |
 | A first join | One full snapshot. The Node relay keeps it between joins until the room changes. |
-| A relayed update | The server forwards the frame it received, without decoding or encoding it again. Each update reaches every other peer once, never its author. |
+| A relayed update | The server forwards the frame it received, without decoding or encoding it again, to every other peer, once. The Python server sends the updates several peers made in one turn of its event loop as one update, encoded once for all connections: one frame per burst, not one per edit. |
 | A burst of updates | The updates a server or a client receives in one turn of its event loop are imported together, in one pass (`import_batch` / `importBatch`), not one by one. The busier a room, the larger the batches. |
 | Many peers editing at once | An update names the heads its author knew: with N peers typing at once that is N of them in every update, and bytes and import time grow with N for every edit. The server writes one small change that follows all the heads when there are more than 8 (`meta.join`), so an update keeps the size of the edit. |
 | Presence | One `EphemeralStore` per room, never a global one. `setLocal` keeps the value and publishes at most once per 50 ms; only the local entry is encoded. `peers()` is cached until presence changes. |

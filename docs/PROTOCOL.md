@@ -92,9 +92,13 @@ the clients as an ordinary `UPDATE` and says nothing about the content.
 
 The frames do not change with load; what a receiver does with them does.
 The server imports the `UPDATE` frames that arrive in one turn of its event
-loop in one pass over the document, then relays each frame as it came, to
-every other synced connection, once. A client does the same with the frames
-its socket gives together. A burst of N updates costs one import, not N: an
+loop in one pass over the document. What one peer sent is relayed as it
+came, to every other synced connection, once. What several peers sent in
+that turn leaves as one `UPDATE`, exported once from the version before the
+burst and sent to every synced connection, its authors included: a
+connection gets one frame per burst, not one per edit, and importing what
+it already holds changes nothing. A client imports the frames its socket
+gives together in one pass too. A burst of N updates costs one import, not N: an
 import against many concurrent heads is the expensive operation in Loro.
 
 ## Presence

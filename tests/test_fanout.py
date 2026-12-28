@@ -42,7 +42,7 @@ async def _round(peers: list, number: int) -> list:
     return sent
 
 
-async def test_concurrent_edits_reach_every_peer_once_and_stay_small():
+async def test_concurrent_edits_reach_every_peer_in_one_frame_and_stay_small():
     server = RoomServer(MemoryStore(), autosave_delay=60, idle_timeout=60)
     try:
         peers = await _room(server, PEERS)
@@ -50,18 +50,17 @@ async def test_concurrent_edits_reach_every_peer_once_and_stay_small():
         sizes = []
         for number in range(ROUNDS):
             sent = await _round(peers, number)
-            own = {id(peer): {frame for frame in frames} for peer, frames in zip(peers, sent)}
             edits = [frame for frames in sent for frame in frames]
             assert len(edits) == PEERS
             sizes.append(sum(len(frame) for frame in edits) / len(edits))
+            first = [frame for frame in peers[0].frames if frame[0] == protocol.UPDATE]
             for peer in peers:
                 received = [frame for frame in peer.frames if frame[0] == protocol.UPDATE]
-                # No echo, and every other peer's edit exactly once, as it was sent.
-                assert not own[id(peer)] & set(received)
-                theirs = [frame for frame in received if frame in set(edits)]
-                assert sorted(theirs) == sorted(set(edits) - own[id(peer)])
-                # Besides the edits, only the server's joins: a few per round.
-                assert len(received) - len(theirs) <= 2
+                # The burst as one update, encoded once for all, and the
+                # server's join: a frame per connection, not one per edit.
+                assert not set(received) & set(edits)
+                assert 1 <= len(received) <= 3
+                assert received == first
                 await peer.absorb()
                 assert peer.doc.oplog_vv == room.doc.oplog_vv
         # An update names the heads its author knew. Without the server's join

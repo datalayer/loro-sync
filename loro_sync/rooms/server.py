@@ -19,9 +19,11 @@ What makes it fast:
 
 - `receive` is a plain function: an update is queued, and the updates that
   arrived in the same turn of the event loop are imported together, in one
-  pass over the document; the frame each came in is then queued, as
-  received, for every other connection. No lock, no await, no re-encoding,
-  nothing logged. The more a room is loaded, the larger its batches.
+  pass over the document. One peer's updates are then queued as received
+  for every other connection; a burst of several peers is exported once, as
+  one update, and that one frame is queued for every connection. No lock,
+  no await, nothing encoded per connection, nothing logged. The more a room
+  is loaded, the larger its batches and the fewer its frames per edit.
 - a room that many peers edit at once is joined: when its history has more
   than `join_heads` concurrent heads the server writes one small change that
   follows them all, so the next edit of every peer names one predecessor,
@@ -378,7 +380,7 @@ class Room:
         self._drain()
 
     def _drain(self) -> None:
-        """Import the queued updates in one pass and relay their frames."""
+        """Import the queued updates in one pass and relay them."""
         incoming = self._incoming
         if not incoming:
             return
@@ -387,7 +389,9 @@ class Room:
             return
         doc = self._doc
         accepted = incoming
+        merged: Optional[bytes] = None
         if len(incoming) > 1 and self.kind_confirmed:
+            before = doc.oplog_vv
             try:
                 loro_call(doc.import_batch, [frame[1:] for _, frame in incoming])
                 # What the merge of a burst needed is not kept until the next one.
@@ -396,16 +400,25 @@ class Room:
                 # One of them does not import: one by one says which. Those
                 # the batch took are imported again, which changes nothing.
                 accepted = self._import_each(incoming)
+            else:
+                first = incoming[0][0]
+                if any(sender is not first for sender, _ in incoming):
+                    # A burst of several peers leaves as one update, encoded
+                    # once: a frame per connection, not one per update.
+                    merged = _UPDATE + doc.export(ExportMode.Updates(before))
         else:
             accepted = self._import_each(incoming)
         if not accepted:
             return
         self._changed()
-        connections = self.connections.values()
-        for sender, frame in accepted:
-            for connection in connections:
-                if connection is not sender and connection.synced:
-                    connection.send(frame)
+        if merged is not None:
+            self.broadcast(merged)
+        else:
+            connections = self.connections.values()
+            for sender, frame in accepted:
+                for connection in connections:
+                    if connection is not sender and connection.synced:
+                        connection.send(frame)
         self._join()
 
     def _import_each(self, incoming: List[Tuple[Connection, bytes]]) -> List[Tuple[Connection, bytes]]:

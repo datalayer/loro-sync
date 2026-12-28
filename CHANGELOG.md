@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.2.1
+
+- The room server (Python) sends one frame per burst. When several peers
+  write in the same turn of the event loop, their updates are imported in one
+  pass, exported once as one update, and that one frame goes to every synced
+  connection, its authors included (importing what a peer already holds
+  changes nothing). With 100 clients a round was 100 frames per client; it is
+  one. One peer's updates are still relayed as received. The Node relay
+  (`@datalayer/loro-sync/server`) still relays each update.
+- `loro` is required below 1.13. From 1.13 to 1.19 importing concurrent edits
+  costs time that grows with the history of the document
+  ([loro-py#40](https://github.com/loro-dev/loro-py/issues/40)); the bound is
+  lifted when a release carries the fix.
+
 ## 2.2.0
 
 - The notebook MCP toolset is renamed from `notebooks-loro` to `notebooks`,

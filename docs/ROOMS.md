@@ -189,7 +189,9 @@ For development and tests. It follows the same contract as the Python
 server and keeps rooms in memory. Like it, it imports the updates of one
 turn of the event loop in one pass and joins the heads of a busy room
 (`joinHeads`, 8 by default, 0 for never); what is committed on a room's
-`doc` in process is sent to its connections.
+`doc` in process is sent to its connections. One difference: it relays
+each update as it came, where the Python server sends one frame for a burst
+of several peers.
 
 ```ts
 import { startRelayServer } from '@datalayer/loro-sync/server';
