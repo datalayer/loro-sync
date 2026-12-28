@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.2
+
+- `loro` 1.21.3 or later (and `loro-crdt` 1.21.3 or later): the cost of
+  importing concurrent edits, which grew with the history from 1.13 to 1.19,
+  is fixed upstream (loro-py#40). The cap below 1.13 is gone.
+
 ## 2.2.1
 
 - The room server (Python) sends one frame per burst. When several peers

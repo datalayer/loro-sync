@@ -1,6 +1,6 @@
 {
   "name": "@datalayer/loro-sync",
-  "version": "2.2.1",
+  "version": "2.2.2",
   "main": "lib/index.js",
   "files": [
     "lib/**/*.{d.ts,js,js.map,json}"
@@ -74,7 +74,7 @@
     "katex": "^0.16.10",
     "lexical": "0.49.0",
     "lodash-es": "^4.17.21",
-    "loro-crdt": "^1.16.4",
+    "loro-crdt": "^1.21.3",
     "prettier": "^2.8.8",
     "react": "19.2.8",
     "react-day-picker": "^9.7.0",
@@ -90,7 +90,7 @@
     "@codemirror/view": "^6.36.0",
     "@excalidraw/excalidraw": "^0.18.0",
     "@jupyter/ydoc": "^4.2.0",
-    "@jupyterlab/nbformat": "^4.6.0",
+    "@jupyterlab/nbformat": "^4.7.0",
     "@lumino/coreutils": "^2.2.0",
     "@lumino/signaling": "^2.1.0",
     "@modelcontextprotocol/sdk": "^1.30.0",
