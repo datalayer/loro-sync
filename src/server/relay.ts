@@ -100,6 +100,8 @@ export class RelayRoom {
   /** Updates received in this turn of the event loop: imported together. */
   private incoming: Incoming[] = [];
   private drainScheduled = false;
+  /** What waits for the updates received so far to be imported. */
+  private afterDrain: Array<() => void> = [];
   private kindConfirmed = false;
 
   constructor(kind: Kind, id: string, options: RelayOptions) {
@@ -160,8 +162,32 @@ export class RelayRoom {
     }
   }
 
+  /**
+   * Run once the updates received so far are imported: at once when none
+   * waits, else after the drain they wait for (a burst stays one import).
+   */
+  afterImport(run: () => void): void {
+    if (this.incoming.length === 0) {
+      run();
+    } else {
+      this.afterDrain.push(run);
+    }
+  }
+
   /** Import the queued updates in one pass and relay their frames, as they came. */
   private drain(): void {
+    const after = this.afterDrain;
+    this.afterDrain = [];
+    try {
+      this.importIncoming();
+    } finally {
+      for (const run of after) {
+        run();
+      }
+    }
+  }
+
+  private importIncoming(): void {
     const incoming = this.incoming;
     if (incoming.length === 0) {
       return;
@@ -460,7 +486,13 @@ export class Relay {
         socket.send(encodeFrame(MessageType.PRESENCE, room.presence.encodeAll()));
         break;
       case MessageType.PING:
-        socket.send(payload.length === 0 ? PONG_FRAME : encodeFrame(MessageType.PONG, payload));
+        // Answered once the updates received before it are imported: the
+        // PONG says the room holds them (a client's confirmation of its edits).
+        room.afterImport(() => {
+          if (socket.readyState === socket.OPEN) {
+            socket.send(payload.length === 0 ? PONG_FRAME : encodeFrame(MessageType.PONG, Uint8Array.from(payload)));
+          }
+        });
         break;
       case MessageType.PONG:
         break;

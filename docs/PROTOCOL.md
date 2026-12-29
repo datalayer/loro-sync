@@ -13,7 +13,7 @@ but in `WELCOME` and `ERROR`.
 | `0x04` | `SYNC_DONE` | server → client | The server's encoded version vector, after the snapshot or the catch-up update. |
 | `0x05` | `PRESENCE` | both | `EphemeralStore` encoded bytes. |
 | `0x06` | `PRESENCE_REQUEST` | client → server | Empty. Answered with a `PRESENCE` frame of everyone. |
-| `0x07` | `PING` | both | Anything; echoed in the `PONG`. |
+| `0x07` | `PING` | both | Anything; echoed in the `PONG`. The server answers once the `UPDATE` frames received before it on that connection are imported. |
 | `0x08` | `PONG` | both | |
 | `0x09` | `ERROR` | server → client | UTF-8 JSON `{"code", "message"}`. Codes: `read_only`, `kind_mismatch`, `invalid`. |
 | `0x0A` | `WELCOME` | server → client | UTF-8 JSON `{"access": "update" \| "view", "kind": "<kind>"}`. The first frame of a connection, sent again when the access changes. |
@@ -28,6 +28,18 @@ but in `WELCOME` and `ERROR`.
 
 A reconnect is the same exchange: the client has a document, so step 3 is an
 update of the gap, never the document again.
+
+## Confirmation of local edits
+
+A client is `pending` from a local edit until the server confirmed it holds
+every local edit made so far: what an editor shows as unsaved. After the
+`UPDATE` frames of a flush (or of the handshake's step 4) it sends a `PING`
+whose payload is a 4-byte big-endian number; the server answers in order,
+after importing what came before, with a `PONG` carrying it back. One such
+`PING` is in flight at a time: edits sent meanwhile ask again when its `PONG`
+comes, so a burst of typing costs two `PING` frames, not one per keystroke. A
+lost connection drops the confirmation awaited; the next handshake asks again.
+A read-only connection is never `pending`.
 
 ## Read-only
 

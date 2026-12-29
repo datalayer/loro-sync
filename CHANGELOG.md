@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.4.0
+
+- `room.pending` and the `pending` event: true from a local edit until the
+  server confirmed it holds every local edit made so far, what an editor
+  shows as unsaved. The confirmation is a `PING` carrying a number after the
+  edits sent (one in flight at a time), answered by the server's `PONG`
+  carrying it back. Never true on a read-only connection.
+- The servers (Python and Node) answer a `PING` once the updates received
+  before it on the connection are imported, without breaking up a burst: the
+  `PONG` says the room holds them. A server before 2.4.0 answers as soon as
+  it received them.
+
 ## 2.3.0
 
 - A document holding blocks the editor has no node for no longer opens as a

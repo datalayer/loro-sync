@@ -971,7 +971,13 @@ class RoomServer:
             connection.send(_PRESENCE + room.presence.encode_all())
 
         elif message_type == PING:
-            connection.send(_PONG + frame[1:])
+            if room._incoming:
+                # Answered once the updates received before it are imported
+                # (their drain was scheduled first): the PONG says the room
+                # holds them, a client's confirmation of its edits.
+                room._loop.call_soon(connection.send, _PONG + frame[1:])
+            else:
+                connection.send(_PONG + frame[1:])
 
         elif message_type == PONG:
             pass

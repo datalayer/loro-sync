@@ -55,6 +55,8 @@ export type RoomError = ProtocolError & {
 export type RoomEvents = {
   status: RoomStatus;
   synced: boolean;
+  /** True from a local edit until the server confirmed it has every local edit made so far. */
+  pending: boolean;
   readOnly: boolean;
   error: RoomError;
 };
@@ -134,6 +136,14 @@ export interface Room<K extends Kind = Kind> {
   readonly status: RoomStatus;
   /** True once the room holds what the server holds, and the server what the room holds. */
   readonly synced: boolean;
+  /**
+   * True from a local edit until the server confirmed it holds every local
+   * edit made so far: what an editor shows as unsaved. The confirmation is
+   * the server's answer to a PING sent after the edits, on the same
+   * connection (one in flight at a time). False on a read-only connection,
+   * whose edits never leave.
+   */
+  readonly pending: boolean;
   /** True when the server refuses this connection's updates: editors disable editing. */
   readonly readOnly: boolean;
   /**
@@ -198,6 +208,7 @@ class RoomImpl<K extends Kind> implements Room<K> {
 
   private _status: RoomStatus = 'disconnected';
   private _synced = false;
+  private _pending = false;
   private _readOnly: boolean;
   private _lastClose: RoomClose | null = null;
 
@@ -219,10 +230,16 @@ class RoomImpl<K extends Kind> implements Room<K> {
   private lastMessageAt = 0;
 
   /** Local update blobs not sent yet. */
-  private pending: Uint8Array[] = [];
+  private unsent: Uint8Array[] = [];
   private flushScheduled = false;
   /** The version at the last flush or import: where an export of several local commits starts. */
   private sentVersion: VersionVector | null = null;
+  /** The number of the last confirmation asked for (a PING carrying it), 0 for none. */
+  private ackSeq = 0;
+  /** The confirmation awaited, null when none is. */
+  private ackInFlight: number | null = null;
+  /** Local edits went out after the confirmation awaited was asked for: ask again when it comes. */
+  private ackAgain = false;
   /** Updates received and not imported yet: a burst is imported in one pass. */
   private incoming: Uint8Array[] = [];
   private importScheduled = false;
@@ -231,6 +248,7 @@ class RoomImpl<K extends Kind> implements Room<K> {
   private listeners: { [E in keyof RoomEvents]: Set<(value: RoomEvents[E]) => void> } = {
     status: new Set(),
     synced: new Set(),
+    pending: new Set(),
     readOnly: new Set(),
     error: new Set(),
   };
@@ -260,11 +278,14 @@ class RoomImpl<K extends Kind> implements Room<K> {
     // The bytes of each local commit, as Loro hands them: never an export of the document.
     this.cleanups.push(
       this.doc.subscribeLocalUpdates((bytes) => {
+        if (!this._readOnly) {
+          this.setPending(true);
+        }
         if (!this._synced && !this.channel) {
           // Not synced: the handshake sends what the server lacks in one go.
           return;
         }
-        this.pending.push(bytes);
+        this.unsent.push(bytes);
         this.scheduleFlush();
       }),
     );
@@ -300,6 +321,10 @@ class RoomImpl<K extends Kind> implements Room<K> {
 
   get synced(): boolean {
     return this._synced;
+  }
+
+  get pending(): boolean {
+    return this._pending;
   }
 
   get readOnly(): boolean {
@@ -382,7 +407,7 @@ class RoomImpl<K extends Kind> implements Room<K> {
       this.channel.close();
       this.channel = null;
     }
-    this.pending = [];
+    this.unsent = [];
     (Object.keys(this.listeners) as Array<keyof RoomEvents>).forEach((event) => {
       this.listeners[event].clear();
     });
@@ -482,6 +507,8 @@ class RoomImpl<K extends Kind> implements Room<K> {
       }
       this.socket = null;
       this.stopPing();
+      this.ackInFlight = null;
+      this.ackAgain = false;
       this.setSynced(false);
       this.presence.reset();
       const code = event?.code;
@@ -561,6 +588,7 @@ class RoomImpl<K extends Kind> implements Room<K> {
         this.send(payload.length === 0 ? PONG_FRAME : encodeFrame(MessageType.PONG, payload));
         break;
       case MessageType.PONG:
+        this.receiveAck(payload);
         break;
       case MessageType.ERROR:
         this.receiveError(payload);
@@ -647,9 +675,15 @@ class RoomImpl<K extends Kind> implements Room<K> {
           : this.doc.export({ mode: 'update' });
         this.stats.updatesSent++;
         this.send(encodeFrame(MessageType.UPDATE, update));
+        if (this._pending) {
+          this.requestAck();
+        }
+      } else if (this._pending && this.ackInFlight === null) {
+        // The server already holds every local edit.
+        this.setPending(false);
       }
     }
-    this.pending = [];
+    this.unsent = [];
     this.sentVersion = this.doc.oplogVersion();
     this.failures = 0;
     this.tokenRenewed = false;
@@ -712,6 +746,8 @@ class RoomImpl<K extends Kind> implements Room<K> {
   private dropSocket(resetPresence: boolean): void {
     this.clearReconnect();
     this.stopPing();
+    this.ackInFlight = null;
+    this.ackAgain = false;
     const socket = this.socket;
     if (socket) {
       this.socket = null;
@@ -817,11 +853,11 @@ class RoomImpl<K extends Kind> implements Room<K> {
    * exported once, from the version before the first of them, as one frame.
    */
   private flush(): void {
-    const pending = this.pending;
+    const pending = this.unsent;
     if (pending.length === 0) {
       return;
     }
-    this.pending = [];
+    this.unsent = [];
     const from = this.sentVersion;
     this.sentVersion = this.doc.oplogVersion();
     if (this._readOnly) {
@@ -836,6 +872,51 @@ class RoomImpl<K extends Kind> implements Room<K> {
         this.send(frame);
       }
       this.channel?.postMessage(frame);
+    }
+    if (this._synced && this._pending) {
+      this.requestAck();
+    }
+  }
+
+  /* Confirmation of local edits */
+
+  /**
+   * Ask the server to confirm it holds what this connection sent: a PING
+   * carrying a number, answered in order with a PONG carrying it back. One
+   * is in flight at a time; edits sent meanwhile ask again when it comes.
+   */
+  private requestAck(): void {
+    const socket = this.socket;
+    if (!socket || socket.readyState !== WS_OPEN) {
+      return;
+    }
+    if (this.ackInFlight !== null) {
+      this.ackAgain = true;
+      return;
+    }
+    this.ackSeq = (this.ackSeq % 0xffffffff) + 1;
+    this.ackInFlight = this.ackSeq;
+    const payload = new Uint8Array(4);
+    new DataView(payload.buffer).setUint32(0, this.ackSeq);
+    this.send(encodeFrame(MessageType.PING, payload));
+  }
+
+  private receiveAck(payload: Uint8Array): void {
+    if (payload.length !== 4 || this.ackInFlight === null) {
+      return;
+    }
+    const seq = new DataView(payload.buffer, payload.byteOffset, 4).getUint32(0);
+    if (seq !== this.ackInFlight) {
+      return;
+    }
+    this.ackInFlight = null;
+    if (this.ackAgain) {
+      this.ackAgain = false;
+      this.requestAck();
+      return;
+    }
+    if (this.unsent.length === 0 && !this.flushScheduled) {
+      this.setPending(false);
     }
   }
 
@@ -915,10 +996,21 @@ class RoomImpl<K extends Kind> implements Room<K> {
     }
   }
 
+  private setPending(pending: boolean): void {
+    if (this._pending !== pending) {
+      this._pending = pending;
+      this.emit('pending', pending);
+    }
+  }
+
   private setReadOnly(readOnly: boolean): void {
     if (this._readOnly !== readOnly) {
       this._readOnly = readOnly;
       this.emit('readOnly', readOnly);
+    }
+    if (readOnly) {
+      // Its edits never leave: nothing is waiting for the server.
+      this.setPending(false);
     }
   }
 

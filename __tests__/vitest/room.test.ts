@@ -432,6 +432,54 @@ describe('a room against the relay', () => {
     expect(errors).toEqual([]);
   });
 
+  it('pending: from a local edit until the server confirmed it holds it, one PING in flight', async () => {
+    const a = join({ url: server.url, kind: 'document', id: 'pending', user: ada });
+    await a.whenSynced();
+    await settle();
+    expect(a.pending).toBe(false);
+    const changes: boolean[] = [];
+    a.on('pending', (pending) => changes.push(pending));
+    const relayRoom = server.relay.getRoom('document', 'pending')!;
+    const framesBefore = a.stats.framesSent;
+    // A burst of edits in three tasks: one transition each way.
+    for (const word of ['a', 'b', 'c']) {
+      a.doc.getText('body').insert(0, word);
+      a.doc.commit();
+      expect(a.pending).toBe(true);
+      await Promise.resolve();
+    }
+    await vi.waitFor(() => expect(a.pending).toBe(false));
+    expect(changes).toEqual([true, false]);
+    // When it says so, the room holds every edit.
+    expect(relayRoom.doc.getText('body').toString()).toBe('cba');
+    // Three updates and at most two confirmations: never one PING per edit.
+    expect(a.stats.framesSent - framesBefore).toBeLessThanOrEqual(5);
+  });
+
+  it('pending: edits made offline stay pending until the reconnection confirms them', async () => {
+    const a = join({ url: server.url, kind: 'document', id: 'pending-offline', user: ada });
+    await a.whenSynced();
+    await settle();
+    a.disconnect();
+    a.doc.getMap('notes').set('offline', 1);
+    a.doc.commit();
+    expect(a.pending).toBe(true);
+    await settle();
+    expect(a.pending).toBe(true);
+    a.connect();
+    await a.whenSynced();
+    await vi.waitFor(() => expect(a.pending).toBe(false));
+    expect(server.relay.getRoom('document', 'pending-offline')!.doc.getMap('notes').get('offline')).toBe(1);
+  });
+
+  it('pending: a read-only connection never is', async () => {
+    const reader = join({ url: server.url, kind: 'document', id: 'pending-ro', user: grace, token: 'reader' });
+    await reader.whenSynced();
+    reader.doc.getMap('notes').set('mine', 1);
+    reader.doc.commit();
+    expect(reader.pending).toBe(false);
+  });
+
   it('stops for good when refused, when the kind is unknown and when the room is another kind', async () => {
     const refused = join({ url: server.url, kind: 'document', id: 'x', user: ada, token: 'nope' });
     const errors: RoomError[] = [];

@@ -257,6 +257,31 @@ async def test_ping_is_answered_with_pong(server):
     assert peer.take(protocol.PONG) == [b"abc"]
 
 
+async def test_pong_waits_for_the_updates_received_before_it(server):
+    """A PING after updates is answered once the room imported them: a client's confirmation."""
+    peer = await joined(server)
+    room = server.get_room("document", "d1")
+    held_at_pong = []
+    queue = peer.connection._queue
+    put = queue.put_nowait
+
+    def spy(frame) -> None:
+        if isinstance(frame, bytes) and frame[:1] == bytes((protocol.PONG,)):
+            held_at_pong.append("edited" in DocumentModel(room._doc).text())
+        put(frame)
+
+    queue.put_nowait = spy
+    DocumentModel(peer.doc).append_block(paragraph("edited"))
+    peer.doc.commit()
+    updates, peer.local_updates = peer.local_updates, []
+    for update in updates:
+        peer.push(protocol.UPDATE, update)
+    peer.push(protocol.PING, b"\x00\x00\x00\x01")
+    await settle()
+    assert held_at_pong == [True]
+    assert peer.take(protocol.PONG) == [b"\x00\x00\x00\x01"]
+
+
 async def test_presence_is_relayed_kept_and_removed_with_its_connection(server):
     a, b = await joined(server), await joined(server)
     store = EphemeralStore(30000)
