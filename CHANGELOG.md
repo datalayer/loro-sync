@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.3.0
+
+- A document holding blocks the editor has no node for no longer opens as a
+  blank, editable page that drops every edit: the binding stops before
+  changing anything, the editor turns read-only, nothing is sent to the room,
+  and `onError` (on `LoroCollaborationPlugin` and `bindEditor`) receives an
+  `UnreadableDocumentError` naming the types ("This document holds blocks this
+  editor cannot read: excalidraw."). Only the nodes an update creates are
+  checked.
+- Typing into an empty room works: the first paragraph is created in the room
+  with its root, and reaches the other peers.
+
 ## 2.2.2
 
 - `loro` 1.21.3 or later (and `loro-crdt` 1.21.3 or later): the cost of
