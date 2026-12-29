@@ -61,4 +61,5 @@ export {
   shouldInitializeLoroDoc,
 } from './utils/InitialContent';
 export { lexicalToLoroTree } from './utils/LexicalToLoro';
+export { UnreadableDocumentError } from './UnreadableDocumentError';
 export { DEFAULT_TREE_NAME, getLoroTree } from './utils/Utils';

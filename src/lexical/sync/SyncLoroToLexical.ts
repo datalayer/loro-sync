@@ -16,6 +16,7 @@ import { ListIntegrator } from '../integrators/ListIntegrator';
 import { TextIntegrator } from '../integrators/TextIntegrator';
 import { CounterIntegrator } from '../integrators/CounterIntegrator';
 import { $moveSelectionToPreviousNode, doesSelectionNeedRecovering } from '../utils/Utils';
+import { UnreadableDocumentError } from '../UnreadableDocumentError';
 
 // Create singleton instances of the diff integrators (created once, reused across calls)
 const treeIntegrator = new TreeIntegrator();
@@ -32,8 +33,15 @@ export function syncLoroToLexical(
   syncCursorPositionsFn: SyncCursorPositionsFn = syncCursorPositions,
 ): void {
 
+  // A binding that stopped reads nothing more: the editor does not hold the
+  // document, so no later change of it can be placed.
+  if (binding.failure) {
+    return;
+  }
+
   const editor = binding.editor;
   const currentEditorState = editor._editorState;
+  let failure: UnreadableDocumentError | null = null;
 
   // Batch all events into a single discrete editor.update() to avoid race conditions
   // Using discrete: true ensures immediate synchronous commit before other operations
@@ -46,8 +54,7 @@ export function syncLoroToLexical(
     }
     
     // Process Loro events and apply them to Lexical using the appropriate integrators
-    eventBatch.events.forEach((event, index) => {
-      
+    for (const [index, event] of eventBatch.events.entries()) {
       try {
         switch (event.diff.type) {
           case 'tree':
@@ -80,6 +87,13 @@ export function syncLoroToLexical(
             throw new Error(`Unsupported event diff type: ${(event.diff as any).type}. Supported types are: 'tree', 'map', 'list', 'text', 'counter'.`);
         }
       } catch (err) {
+        // The room holds a node type this editor has not registered, found
+        // before the integrator changed anything. Nothing more of the batch
+        // is read: the update ends here and the binding stops.
+        if (err instanceof UnreadableDocumentError) {
+          failure = err;
+          break;
+        }
         // Logged, not rethrown. A throw here leaves `editor.update` — Lexical
         // then drops the whole pending state, every op of this batch with it,
         // while the Loro document has already taken the update: from that
@@ -97,8 +111,16 @@ export function syncLoroToLexical(
           err,
         );
       }
-    });
-    
+    }
+
+    // Told from inside the update, which Lexical may run later than this
+    // call when it is nested in another.
+    if (failure) {
+      binding.failure = failure;
+      binding.onFailure?.(failure);
+      return;
+    }
+
     const selection = $getSelection();
 
     if ($isRangeSelection(selection)) {
@@ -133,6 +155,9 @@ export function syncLoroToLexical(
   },
   {
     onUpdate: () => {
+      if (binding.failure) {
+        return;
+      }
       syncCursorPositionsFn(binding, room);
       // If there was a collision on the top level paragraph
       // we need to re-add a paragraph. To ensure this insertion properly syncs with other clients,

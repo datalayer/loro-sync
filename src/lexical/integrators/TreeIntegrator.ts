@@ -18,7 +18,8 @@ import { BaseIntegrator } from './BaseIntegrator';
 import { Binding } from '../Bindings';
 import type { DocumentRoom } from '../State';
 import { isLiveTreeNode } from '../utils/Utils';
-import { createLexicalNodeFromLoro } from '../nodes/NodeFactory';
+import { createLexicalNodeFromLoro, readLexicalData } from '../nodes/NodeFactory';
+import { UnreadableDocumentError } from '../UnreadableDocumentError';
 import { invariant } from '../utils/Invariant';
 
 interface TreeDiff {
@@ -118,6 +119,28 @@ export class TreeIntegrator implements BaseIntegrator<TreeDiff> {
     // causing the cell to fall back to $getRoot() and appear on one flat line.
     const sortedCreates = this.topologicalSortCreates(liveCreates, binding);
 
+    // Before anything changes: every node this diff creates has a type the
+    // editor registered. A document with one block the editor cannot read is
+    // refused whole — drawing the rest would show a document that is not the
+    // room's, and the first edit to it would write that into the room. The
+    // node data read here is the data the creates below use: no second read.
+    const dataByTarget = new Map<string, ReturnType<typeof readLexicalData>>();
+    const registered = binding.editor._nodes;
+    let unknownTypes: Set<string> | null = null;
+    for (const cr of sortedCreates) {
+      if (isRootCreate(cr, binding)) {
+        continue;
+      }
+      const data = readLexicalData(cr.target, binding.tree);
+      dataByTarget.set(String(cr.target), data);
+      if (!registered.has(data.type)) {
+        (unknownTypes ??= new Set()).add(data.type);
+      }
+    }
+    if (unknownTypes) {
+      throw new UnreadableDocumentError(unknownTypes);
+    }
+
     // Phase 1: deletes.
     deletes.forEach(op => this.integrateDelete(op, binding, room));
 
@@ -138,7 +161,7 @@ export class TreeIntegrator implements BaseIntegrator<TreeDiff> {
     while (pending.length > 0) {
       const stillPending: typeof pending = [];
       for (const op of pending) {
-        if (this.integrateCreate(op, binding, room, nodeCache) === 'deferred') {
+        if (this.integrateCreate(op, binding, room, nodeCache, dataByTarget) === 'deferred') {
           stillPending.push(op);
         }
       }
@@ -180,6 +203,7 @@ export class TreeIntegrator implements BaseIntegrator<TreeDiff> {
     binding: Binding,
     room: DocumentRoom,
     nodeCache: Map<string, LexicalNode | null>,
+    dataByTarget: Map<string, ReturnType<typeof readLexicalData>>,
   ): 'created' | 'deferred' {
     // A root is a node the diff gives no parent — not a node whose counter is
     // 0, which is merely the first node its peer made and, now that a pane
@@ -188,34 +212,27 @@ export class TreeIntegrator implements BaseIntegrator<TreeDiff> {
     // to; a later one (a room written before roots were adopted rather than
     // minted holds one per peer) is aliased onto it, so its subtree still
     // lands in the document.
-    if (operation.parent == null) {
-      const treeNode = binding.tree.getNodeByID(operation.target);
-      const elementType = treeNode?.data.get('elementType');
-      const lexicalType = (
-        treeNode?.data.get('lexical') as unknown as {type?: string} | undefined
-      )?.type;
-      if (elementType === 'root' || lexicalType === 'root' || !elementType) {
-        const root = $getRoot();
-        const mapped = binding.nodeMapper.getTreeIDByLexicalKey(root.getKey());
-        if (mapped === undefined || !isLiveTreeNode(binding.tree, mapped)) {
-          binding.nodeMapper.setMapping(root.getKey(), operation.target);
-          // The document has arrived. Whatever sits under the Lexical root
-          // without a mapping is this pane's own placeholder — the paragraph
-          // it was given to type into while the room was empty — and gives
-          // way, as the pre-snapshot state did.
-          for (const child of root.getChildren()) {
-            if (!binding.nodeMapper.hasLexicalMapping(child.getKey())) {
-              child.remove();
-            }
+    if (isRootCreate(operation, binding)) {
+      const root = $getRoot();
+      const mapped = binding.nodeMapper.getTreeIDByLexicalKey(root.getKey());
+      if (mapped === undefined || !isLiveTreeNode(binding.tree, mapped)) {
+        binding.nodeMapper.setMapping(root.getKey(), operation.target);
+        // The document has arrived. Whatever sits under the Lexical root
+        // without a mapping is this pane's own placeholder — the paragraph
+        // it was given to type into while the room was empty — and gives
+        // way, as the pre-snapshot state did.
+        for (const child of root.getChildren()) {
+          if (!binding.nodeMapper.hasLexicalMapping(child.getKey())) {
+            child.remove();
           }
-        } else if (mapped !== operation.target) {
-          binding.nodeMapper.aliasLoroId(operation.target, root.getKey());
         }
-        return 'created';
+      } else if (mapped !== operation.target) {
+        binding.nodeMapper.aliasLoroId(operation.target, root.getKey());
       }
-      // No parent, yet not a root element: a stray top-level node. Fall
-      // through and place it under the Lexical root.
+      return 'created';
     }
+    // No parent, yet not a root element: a stray top-level node, placed
+    // under the Lexical root below.
 
     // A create for a node this editor already holds — a diff that says a node
     // came back, or one it never let go of — is nothing to do. Making another
@@ -230,7 +247,12 @@ export class TreeIntegrator implements BaseIntegrator<TreeDiff> {
     const cacheKey = String(operation.target);
     let lexicalNode = nodeCache.get(cacheKey);
     if (lexicalNode === undefined) {
-      lexicalNode = createLexicalNodeFromLoro(operation.target, binding.tree, binding);
+      lexicalNode = createLexicalNodeFromLoro(
+        operation.target,
+        binding.tree,
+        binding,
+        dataByTarget.get(cacheKey),
+      );
       nodeCache.set(cacheKey, lexicalNode);
     }
     invariant(
@@ -453,6 +475,25 @@ export class TreeIntegrator implements BaseIntegrator<TreeDiff> {
     return tagged.map(t => t.op);
   }
 
+}
+
+/**
+ * Whether a create is of the document's root: a node the diff gives no
+ * parent and that is a root element, or holds no element type at all.
+ */
+function isRootCreate(
+  operation: { target: TreeID; parent?: TreeID },
+  binding: Binding,
+): boolean {
+  if (operation.parent != null) {
+    return false;
+  }
+  const treeNode = binding.tree.getNodeByID(operation.target);
+  const elementType = treeNode?.data.get('elementType');
+  const lexicalType = (
+    treeNode?.data.get('lexical') as unknown as {type?: string} | undefined
+  )?.type;
+  return elementType === 'root' || lexicalType === 'root' || !elementType;
 }
 
 /**

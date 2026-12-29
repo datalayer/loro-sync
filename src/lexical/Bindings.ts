@@ -11,6 +11,7 @@ import type {CollabCursor} from './sync/SyncCursors';
 import { getLoroTree } from './utils/Utils';
 import { NodeMapper, initializeNodeMapper } from './nodes/NodesMapper';
 import type {DocumentRoom} from './State';
+import type {UnreadableDocumentError} from './UnreadableDocumentError';
 import { isDebugEnabled, setupLoroDebugging, debugLog } from './Debug';
 
 /** A peer of the room: its Loro peer id as a decimal string, the key of its presence. */
@@ -27,6 +28,13 @@ export type Binding = {
   nodeProperties: Map<string, Array<string>>;
   excludedProperties: ExcludedProperties;
   nodeMapper: NodeMapper;
+  /**
+   * Why the binding stopped for good: the room holds what this editor cannot
+   * read. Set once; from then nothing is read from the room or sent to it.
+   */
+  failure: UnreadableDocumentError | null;
+  /** Told the failure when it is set: `bindEditor` stops the binding there. */
+  onFailure?: (failure: UnreadableDocumentError) => void;
   // Async commit properties
   commitTimeout?: NodeJS.Timeout | null;
   pendingCommit?: boolean;
@@ -63,6 +71,7 @@ export function createBinding(
     id,
     nodeProperties: new Map(),
     nodeMapper: null as any, // Will be initialized below
+    failure: null,
     // Initialize async commit properties
     commitTimeout: null,
     pendingCommit: false,

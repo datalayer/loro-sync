@@ -3,7 +3,7 @@
  * Distributed under the terms of the MIT License.
  */
 
-import { UpdateListenerPayload, RootNode, ElementNode, TextNode, LineBreakNode, DecoratorNode, $getSelection, $getNodeByKey, $isElementNode } from 'lexical';
+import { UpdateListenerPayload, RootNode, ElementNode, TextNode, LineBreakNode, DecoratorNode, $getSelection, $getNodeByKey, $isElementNode, $isRootNode } from 'lexical';
 import type { Klass, LexicalNode, NodeKey, NodeMutation } from 'lexical';
 import { Binding } from '../Bindings';
 import { propagateRootNode } from '../propagators/RootNodePropagator';
@@ -158,7 +158,13 @@ function syncLexicalToLoroWithMapper(
           return;
         }
         const resolvedCategory = category;
-        nodeMap.forEach((mutation, nodeKey) => {
+        nodeMap.forEach((reported, nodeKey) => {
+          // A node the room does not hold is created there, whatever Lexical
+          // calls the change: updating it would place it nowhere.
+          const mutation =
+            reported === 'updated' && !binding.nodeMapper.hasLexicalMapping(nodeKey)
+              ? 'created'
+              : reported;
           // Compute depth (root=0, paragraph=1, inline element=2, …) and the
           // node's index within its parent from the current editor state.
           let depth = 0;
@@ -177,6 +183,53 @@ function syncLexicalToLoroWithMapper(
           collected.push({ mutation, nodeKey, depth, index, category: resolvedCategory });
         });
       });
+
+      // The ancestors of a created node that the room does not hold go with
+      // it: the paragraph a pane was given to type into while its room was
+      // empty, and the root above it, are this pane's own until the first
+      // node is created inside them. Only created nodes are walked, and only
+      // up to the first ancestor the room holds: one step, but for that.
+      const createdKeys = new Set<string>();
+      for (const info of collected) {
+        if (info.mutation === 'created') {
+          createdKeys.add(info.nodeKey);
+        }
+      }
+      let rootMissing = false;
+      if (createdKeys.size > 0) {
+        currEditorState.read(() => {
+          for (const key of Array.from(createdKeys)) {
+            let parent = $getNodeByKey(key)?.getParent() ?? null;
+            while (
+              parent !== null &&
+              !binding.nodeMapper.hasLexicalMapping(parent.getKey()) &&
+              !createdKeys.has(parent.getKey())
+            ) {
+              if ($isRootNode(parent)) {
+                rootMissing = true;
+                break;
+              }
+              createdKeys.add(parent.getKey());
+              let depth = 0;
+              for (let up = parent.getParent(); up; up = up.getParent()) {
+                depth++;
+              }
+              collected.push({
+                mutation: 'created',
+                nodeKey: parent.getKey(),
+                depth,
+                index: parent.getIndexWithinParent(),
+                category: 'element',
+              });
+              parent = parent.getParent();
+            }
+          }
+        });
+      }
+      if (rootMissing) {
+        // Adopts the root the tree holds, or makes it when there is none.
+        propagateRootNode(update, 'created', 'root', mutatorOptions);
+      }
 
       const dispatch = (info: MutationInfo) => {
         switch (info.category) {

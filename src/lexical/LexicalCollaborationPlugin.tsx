@@ -21,6 +21,7 @@ import {
 } from './useCollaboration';
 import type {SyncCursorPositionsFn} from './sync/SyncCursors';
 import {type Binding, createBinding, type ExcludedProperties} from './Bindings';
+import type {UnreadableDocumentError} from './UnreadableDocumentError';
 
 export type LoroCollaborationPluginProps = {
   /**
@@ -41,6 +42,13 @@ export type LoroCollaborationPluginProps = {
   syncCursorPositionsFn?: SyncCursorPositionsFn;
   /** Called once the room synced and the editor holds the document. */
   onInitialization?: (isInitialized: boolean) => void;
+  /**
+   * Told once when the binding stops for good, the room holding blocks this
+   * editor cannot read (`error.types`): the editor is left read-only, sends
+   * nothing, and is never initialized. Show `error.message` in its place.
+   * Keep it stable.
+   */
+  onError?: (error: UnreadableDocumentError) => void;
   /** Told the room the plugin is bound to, and null when it leaves it. */
   onRoom?: (room: DocumentRoom | null) => void;
   /** Told who else is in the room, each time presence changes. */
@@ -61,6 +69,7 @@ export function LoroCollaborationPlugin({
   excludedProperties,
   syncCursorPositionsFn,
   onInitialization,
+  onError,
   onRoom,
   onCollaboratorsChange,
 }: LoroCollaborationPluginProps): JSX.Element {
@@ -134,6 +143,7 @@ export function LoroCollaborationPlugin({
       shouldBootstrap={shouldBootstrap}
       syncCursorPositionsFn={syncCursorPositionsFn}
       onInitialization={onInitialization}
+      onError={onError}
       onCollaboratorsChange={onCollaboratorsChange}
     />
   );
@@ -149,6 +159,7 @@ function LoroCollaborationBinding({
   binding,
   syncCursorPositionsFn,
   onInitialization,
+  onError,
   onCollaboratorsChange,
 }: {
   editor: LexicalEditor;
@@ -160,6 +171,7 @@ function LoroCollaborationBinding({
   collabContext: CollaborationContextType;
   syncCursorPositionsFn?: SyncCursorPositionsFn;
   onInitialization?: (isInitialized: boolean) => void;
+  onError?: (error: UnreadableDocumentError) => void;
   onCollaboratorsChange?: (collaborators: Array<Collaborator<DocumentSelection>>) => void;
 }) {
   const cursorsElement = useCollaboration(
@@ -171,6 +183,7 @@ function LoroCollaborationBinding({
     initialEditorState,
     syncCursorPositionsFn,
     onInitialization,
+    onError,
   );
 
   collabContext.clientID = binding.clientID;

@@ -4,7 +4,7 @@
  */
 
 import { TreeID, LoroTree } from 'loro-crdt';
-import { LexicalNode, NodeKey } from 'lexical';
+import { LexicalNode } from 'lexical';
 import { Binding } from '../Bindings';
 import { invariant } from '../utils/Invariant';
 import { isLiveTreeNode } from '../utils/Utils';
@@ -22,6 +22,40 @@ function resolveLexicalData(raw: any): any {
 }
 
 /**
+ * The serialized Lexical node a tree node holds, with its type.
+ *
+ * Read once per created node: the tree integrator reads it to check the type
+ * is registered before it changes anything, then hands it to
+ * `createLexicalNodeFromLoro`.
+ */
+export function readLexicalData(
+  treeId: TreeID,
+  loroTree: LoroTree,
+): {type: string; [key: string]: unknown} {
+  // A create op for a tree node that does not exist is a real inconsistency.
+  invariant(isLiveTreeNode(loroTree, treeId), 'NodeFactory: TreeID not live in Loro tree', { treeId });
+
+  const treeNode = loroTree.getNodeByID(treeId);
+  let lexicalData = resolveLexicalData(treeNode?.data.get('lexical'));
+
+  if (!lexicalData || typeof lexicalData !== 'object') {
+    // Reconstruct a minimal serialization from the elementType metadata.
+    const elementType =
+      treeNode?.data.get('elementType') || treeNode?.data.get('nodeType');
+    invariant(
+      typeof elementType === 'string' && elementType.length > 0,
+      'NodeFactory: no lexical data or elementType for TreeID',
+      { treeId },
+    );
+    lexicalData = { type: elementType, version: 1 };
+  }
+
+  const nodeType: string = lexicalData.type || lexicalData.__type;
+  invariant(!!nodeType, 'NodeFactory: no type field in lexical data for TreeID', { treeId });
+  return { ...lexicalData, type: nodeType };
+}
+
+/**
  * Factory function to create Lexical nodes from Loro TreeID.
  *
  * Uses the registered node's static `importJSON()` method, which is the
@@ -31,44 +65,17 @@ function resolveLexicalData(raw: any): any {
  * externally-defined custom nodes (e.g. JupyterCellNode) as long as they
  * are registered with the editor and implement the standard `importJSON`
  * static method required by Lexical's serialization contract.
+ *
+ * `lexicalData` is what `readLexicalData` gave for the node, when the caller
+ * has read it already.
  */
 export function createLexicalNodeFromLoro(
-  treeId: TreeID, 
+  treeId: TreeID,
   loroTree: LoroTree,
   binding: Binding,
-  parentKey?: NodeKey,
-  nodeDataFromDiff?: any
+  lexicalData: {type: string; [key: string]: unknown} = readLexicalData(treeId, loroTree),
 ): LexicalNode | null {
-  // Get node data from Loro tree. A create op for a tree node that does not
-  // exist is a real inconsistency.
-  invariant(isLiveTreeNode(loroTree, treeId), 'NodeFactory: TreeID not live in Loro tree', { treeId });
-
-  const treeNode = loroTree.getNodeByID(treeId);
-  
-  // First try nodeData passed from TreeDiff integrator (has immediate lexical data)
-  let lexicalData = resolveLexicalData(nodeDataFromDiff?.lexical);
-  
-  // Fallback to tree node data
-  if (!lexicalData) {
-    lexicalData = resolveLexicalData(treeNode?.data.get('lexical'));
-  }
-  
-  if (!lexicalData || typeof lexicalData !== 'object') {
-    // Last resort: reconstruct a minimal serialization from elementType metadata.
-    const fallbackType =
-      nodeDataFromDiff?.elementType ||
-      treeNode?.data.get('elementType') ||
-      treeNode?.data.get('nodeType');
-    invariant(
-      typeof fallbackType === 'string' && fallbackType.length > 0,
-      'NodeFactory: no lexical data or elementType for TreeID',
-      { treeId },
-    );
-    lexicalData = { type: fallbackType, version: 1 };
-  }
-
-  const nodeType: string = lexicalData.type || lexicalData.__type;
-  invariant(!!nodeType, 'NodeFactory: no type field in lexical data for TreeID', { treeId });
+  const nodeType = lexicalData.type;
 
   // Get the registered node class from the editor.
   const registeredNodes = binding.editor._nodes;
@@ -88,12 +95,7 @@ export function createLexicalNodeFromLoro(
   //   • Base properties (format, indent, direction, style, mode, detail, …)
   //     are applied via the chained `updateFromJSON` call
   // This removes the need for any node-type-specific branching.
-  const serializedData = { ...lexicalData };
-
-  // Ensure required serialization fields.
-  if (!serializedData.type) {
-    serializedData.type = nodeType;
-  }
+  const serializedData: Record<string, unknown> = { ...lexicalData };
   if (serializedData.version === undefined) {
     serializedData.version = 1;
   }
@@ -107,5 +109,5 @@ export function createLexicalNodeFromLoro(
   // Every registered Lexical node implements importJSON. If it throws, the
   // serialized data is malformed — surface it instead of silently substituting
   // a blank node via a constructor fallback (which hides the real problem).
-  return nodeInfo.klass.importJSON(serializedData);
+  return nodeInfo.klass.importJSON(serializedData as any);
 }

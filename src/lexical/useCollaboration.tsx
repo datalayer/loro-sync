@@ -38,6 +38,7 @@ import { syncLexicalToLoro } from './sync/SyncLexicalToLoro';
 import { syncLoroToLexical } from './sync/SyncLoroToLexical';
 import { syncCursorPositions, type SyncCursorPositionsFn } from './sync/SyncCursors';
 import { debugLog } from './Debug';
+import type { UnreadableDocumentError } from './UnreadableDocumentError';
 
 export type CursorsContainerRef = React.MutableRefObject<HTMLElement | null>;
 
@@ -48,6 +49,13 @@ export type BindEditorOptions = {
   syncCursorPositionsFn?: SyncCursorPositionsFn;
   /** Called once the room synced and the editor holds the document. */
   onInitialization?: (isInitialized: boolean) => void;
+  /**
+   * Told once, when the binding stops for good: the room holds blocks this
+   * editor cannot read. The editor is then left read-only and empty, nothing
+   * is sent to the room, and `onInitialization` is not called: the host shows
+   * the error in place of the editor.
+   */
+  onError?: (error: UnreadableDocumentError) => void;
 };
 
 /**
@@ -68,6 +76,7 @@ export function bindEditor(
     initialEditorState,
     syncCursorPositionsFn = syncCursorPositions,
     onInitialization,
+    onError,
   } = options;
 
   // Nothing local reaches Loro before the room has said what it holds.
@@ -86,15 +95,39 @@ export function bindEditor(
     }
   };
 
+  // The room holds what this editor cannot read: stop reading it, send
+  // nothing to it, take no input, and say why.
+  let unsubscribeDoc: (() => void) | null = null;
+  let removeListener: (() => void) | null = null;
+  let stopped = false;
+  const stop = (failure: UnreadableDocumentError) => {
+    if (stopped) {
+      return;
+    }
+    stopped = true;
+    unsubscribeDoc?.();
+    unsubscribeDoc = null;
+    removeListener?.();
+    removeListener = null;
+    editor.setEditable(false);
+    onError?.(failure);
+  };
+  binding.onFailure = stop;
+
   // A room that synced before the editor was bound holds a document no
   // event will ever tell: read it once, as the events of its import would have.
   if (binding.tree.roots().length > 0) {
     replayDocument(binding, room, syncCursorPositionsFn);
   }
-  const unsubscribeDoc = binding.doc.subscribe(onLoroUpdates);
+  // A binding bound again after it stopped (an effect run twice) says so again.
+  if (binding.failure) {
+    stop(binding.failure);
+  } else {
+    unsubscribeDoc = binding.doc.subscribe(onLoroUpdates);
+  }
 
   const onSynced = (isSynced: boolean) => {
-    if (!isSynced || hasSynced) {
+    if (!isSynced || hasSynced || binding.failure) {
       return;
     }
     hasSynced = true;
@@ -146,11 +179,13 @@ export function bindEditor(
     });
   }
 
-  const removeListener = editor.registerUpdateListener((update) => {
-    if (hasSynced && update.tags.has(SKIP_COLLAB_TAG) === false) {
-      syncLexicalToLoro(binding, room, update);
-    }
-  });
+  if (!binding.failure) {
+    removeListener = editor.registerUpdateListener((update) => {
+      if (hasSynced && !binding.failure && update.tags.has(SKIP_COLLAB_TAG) === false) {
+        syncLexicalToLoro(binding, room, update);
+      }
+    });
+  }
 
   // Already synced: the room will not say so again.
   if (room.synced) {
@@ -162,7 +197,8 @@ export function bindEditor(
     offSynced();
     offPresence();
     unsubscribeDoc?.();
-    removeListener();
+    removeListener?.();
+    binding.onFailure = undefined;
     mutationListenerCleanups.forEach((cleanup) => cleanup());
   };
 }
@@ -209,6 +245,7 @@ export function useCollaboration(
   initialEditorState?: InitialEditorStateType,
   syncCursorPositionsFn: SyncCursorPositionsFn = syncCursorPositions,
   onInitialization?: (isInitialized: boolean) => void,
+  onError?: (error: UnreadableDocumentError) => void,
 ): JSX.Element {
   useEffect(
     () =>
@@ -217,6 +254,7 @@ export function useCollaboration(
         initialEditorState,
         syncCursorPositionsFn,
         onInitialization,
+        onError,
       }),
     [
       binding,
@@ -226,6 +264,7 @@ export function useCollaboration(
       shouldBootstrap,
       syncCursorPositionsFn,
       onInitialization,
+      onError,
     ],
   );
 
@@ -304,12 +343,17 @@ export function useHistory(
   );
 
   useEffect(() => {
+    // A binding that stopped sends nothing, an undo included.
     const undo = () => {
-      undoManager.undo();
+      if (!binding.failure) {
+        undoManager.undo();
+      }
     };
 
     const redo = () => {
-      undoManager.redo();
+      if (!binding.failure) {
+        undoManager.redo();
+      }
     };
 
     return mergeRegister(
