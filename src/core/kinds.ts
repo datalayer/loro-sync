@@ -11,7 +11,7 @@
 
 import type { LoroDoc } from 'loro-crdt';
 
-export const KINDS = ['document', 'deck', 'spreadsheet', 'notebook'] as const;
+export const KINDS = ['document', 'deck', 'spreadsheet', 'notebook', 'board'] as const;
 
 export type Kind = (typeof KINDS)[number];
 
@@ -31,6 +31,9 @@ export const DOCUMENT_TREE = 'document';
 /** A deck: a LoroTree of slides and a LoroMap of components. */
 export const DECK_TREE = 'deck';
 export const DECK_COMPONENTS = 'components';
+
+/** A board: one LoroTree, the board, its columns, their cards. */
+export const BOARD_TREE = 'board';
 
 /**
  * A key a room server may add to `meta`, a counter: it writes it to give a

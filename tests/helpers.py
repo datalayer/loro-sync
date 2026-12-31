@@ -3,8 +3,10 @@
 
 """A socket that is not one: what a host gives a RoomServer, kept in lists."""
 
+from __future__ import annotations
+
 import asyncio
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from loro import ExportMode, LoroDoc, VersionVector
 
@@ -91,3 +93,46 @@ class Peer:
             self.push(protocol.UPDATE, update)
         await settle()
         return updates[-1]
+
+
+def mcp_extensions(rooms):
+    """The toolsets the MCP tests serve: the notebooks' own, and a documents
+    toolset written the way a package that owns a kind writes one."""
+    from loro_sync import DocumentModel
+    from loro_sync.kinds.document import node_text, paragraph
+    from loro_sync.mcp import KindExtension, NotebooksExtension, page
+
+    class Documents(KindExtension):
+        kind = "document"
+        toolset = "documents"
+        plugin = "test-documents"
+        version = "1.0.0"
+        model = DocumentModel
+        where = "the block they are in"
+        description = "Read a document and add paragraphs to it."
+
+        def tools(self) -> Sequence[Any]:
+            async def read(room_id: str, offset: int = 0, limit: int = 50) -> Dict[str, Any]:
+                """Read a document's blocks. Returns `total_blocks` and the `blocks` of the page."""
+                async with self.read(room_id) as session:
+                    blocks = session.model.blocks()
+                    return {
+                        "total_blocks": len(blocks),
+                        "blocks": [
+                            {"index": at, "type": blocks[at].get("type"), "text": node_text(blocks[at])}
+                            for at in page(len(blocks), offset, limit)
+                        ],
+                    }
+
+            async def insert_paragraph(room_id: str, text: str) -> Dict[str, Any]:
+                """Append a paragraph. Returns its `index`."""
+                async with self.write(room_id) as session:
+                    return {"index": session.model.insert_blocks(None, [paragraph(text)])}
+
+            return [
+                self.spec("read", read, "Read Document", read_only=True),
+                self.spec("insert_paragraph", insert_paragraph, "Insert Paragraph"),
+                *self.shared(),
+            ]
+
+    return [Documents(rooms), NotebooksExtension(rooms)]

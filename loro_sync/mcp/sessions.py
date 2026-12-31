@@ -23,21 +23,13 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
 from loro import LoroDoc
-from nbmodel import NotebookModel
 
 from ..client import KindMismatchError, RoomClient, RoomError, RoomRefused
-from ..kinds.deck import DeckModel
-from ..kinds.document import DocumentModel
-from ..kinds.spreadsheet import SpreadsheetModel
 from ..protocol import (
     CLOSE_NO_TOKEN,
     CLOSE_OPEN_ELSEWHERE,
     CLOSE_REFUSED,
     CLOSE_UNKNOWN_KIND,
-    KIND_DECK,
-    KIND_DOCUMENT,
-    KIND_NOTEBOOK,
-    KIND_SPREADSHEET,
 )
 from .locator import RoomLocator, RoomUnavailable
 
@@ -46,12 +38,9 @@ logger = logging.getLogger(__name__)
 # The origin of the commits the tools make.
 ORIGIN = "loro-sync-mcp"
 
-MODELS: Dict[str, Callable[..., Any]] = {
-    KIND_DOCUMENT: DocumentModel,
-    KIND_DECK: DeckModel,
-    KIND_SPREADSHEET: SpreadsheetModel,
-    KIND_NOTEBOOK: NotebookModel,
-}
+# What reads and writes a room's document, for the tools of its kind: called
+# with the `LoroDoc` and ``origin=``. The extension that owns the kind names it.
+Model = Callable[..., Any]
 
 _COLORS = (
     "#8250df", "#0969da", "#1a7f37", "#bf8700", "#cf222e",
@@ -170,10 +159,9 @@ class RoomSessions:
         digest = hashlib.sha256(caller.credential.encode("utf-8")).hexdigest() if caller.credential else ""
         return kind, room_id, digest
 
-    async def session(self, kind: str, room_id: str, caller: Caller) -> RoomSession:
-        """The caller's session in a room: the open one, or a new one."""
-        if kind not in MODELS:
-            raise RoomUnavailable(f"No kind of room {kind!r}.")
+    async def session(self, kind: str, room_id: str, caller: Caller, model: Model) -> RoomSession:
+        """The caller's session in a room: the open one, or a new one, whose
+        document `model` reads and writes."""
         if not isinstance(room_id, str) or not room_id.strip():
             raise RoomUnavailable(f"A {kind} is named by its id.")
         key = self._key(kind, room_id, caller)
@@ -189,7 +177,7 @@ class RoomSessions:
             await self._drop(key, session)
         pending = self._opening.get(key)
         if pending is None:
-            pending = asyncio.ensure_future(self._open(key, kind, room_id, caller, doc))
+            pending = asyncio.ensure_future(self._open(key, kind, room_id, caller, model, doc))
             self._opening[key] = pending
             pending.add_done_callback(lambda _: self._opening.pop(key, None))
         session = await asyncio.shield(pending)
@@ -224,7 +212,7 @@ class RoomSessions:
         return user
 
     async def _open(
-        self, key: SessionKey, kind: str, room_id: str, caller: Caller, doc: Optional[LoroDoc] = None
+        self, key: SessionKey, kind: str, room_id: str, caller: Caller, model: Model, doc: Optional[LoroDoc] = None
     ) -> RoomSession:
         admission = await self.admit(kind, room_id, caller) if self.admit is not None else None
         location = await self.locator.locate(kind, room_id, caller.credential)
@@ -256,7 +244,7 @@ class RoomSessions:
                 ) from error
             raise RoomUnavailable(f"The {kind} {room_id} did not answer in time.") from error
         # In the room: people see the agent before it edits anything.
-        session = RoomSession(kind, room_id, client, MODELS[kind](client.doc, origin=ORIGIN), admission)
+        session = RoomSession(kind, room_id, client, model(client.doc, origin=ORIGIN), admission)
         session.show(None)
         self._sessions[key] = session
         self.opened += 1
@@ -317,4 +305,4 @@ class RoomSessions:
             self._reaper = None
 
 
-__all__ = ["Admit", "Caller", "MODELS", "ORIGIN", "ReadOnlyRoom", "RoomSession", "RoomSessions"]
+__all__ = ["Admit", "Caller", "Model", "ORIGIN", "ReadOnlyRoom", "RoomSession", "RoomSessions"]

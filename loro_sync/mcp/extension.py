@@ -10,30 +10,30 @@ import os
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Iterator, List, Mapping, Optional, Sequence
+from typing import (
+    Annotated,
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+)
 
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
+from pydantic import Field
 from reactor import PluginCompatibility, PluginManifest
 from reactor_mcp_server import McpExtension, Toolset, ToolSpec
 
-from ..__version__ import __version__
 from ..client import RoomError
 from ..constants import DEFAULT_WEBSOCKET_HOST, DEFAULT_WEBSOCKET_PORT
-from ..protocol import KIND_DECK, KIND_DOCUMENT, KIND_NOTEBOOK, KIND_SPREADSHEET
 from .locator import DirectLocator, DoorLocator, RoomLocator, RoomUnavailable
 from .sessions import ORIGIN, Admit, Caller, ReadOnlyRoom, RoomSession, RoomSessions
-
-# The toolset of each kind. A notebook's is `notebooks`: its tools
-# edit the notebook in its Loro room and run nothing. The Jupyter MCP
-# server names its default toolset, the one on Loro, the same way, so a host
-# that loads both offers one toolset, with the tools that run cells in it.
-TOOLSETS: Dict[str, str] = {
-    KIND_DOCUMENT: "documents",
-    KIND_DECK: "decks",
-    KIND_SPREADSHEET: "spreadsheets",
-    KIND_NOTEBOOK: "notebooks",
-}
 
 # A deployment that keeps its rooms elsewhere than a URL in the environment
 # says so with one entry point in this group: a callable returning a `Rooms`.
@@ -71,6 +71,14 @@ Authorize = Callable[[RoomSession, str], None]
 Seed = Callable[[str, str, Caller], Awaitable[Optional[Dict[str, Any]]]]
 
 
+# The items of a kind a caller may open, in a Space (its uid or handle) or in
+# all of them: each ``{"id", "name"}`` at least, the id being the room's, and
+# what the deployment says beside (``space``, ``description``). One bounded
+# request to where items are kept, as the caller; the tool pages what it
+# answers. Raises `RoomUnavailable` with the sentence the agent reads.
+Catalogue = Callable[[str, Caller, Optional[str]], Awaitable[List[Dict[str, Any]]]]
+
+
 async def blank_seed(kind: str, room_id: str, caller: Caller) -> Optional[Dict[str, Any]]:
     """The seed of rooms whose content is kept nowhere else: an empty room
     starts blank."""
@@ -94,6 +102,9 @@ class Rooms:
             would load (see `Seed`). `blank_seed` where rooms are the only
             place their content is kept. Without one, the tools refuse an
             empty room: seeding it blank would hide what is saved elsewhere.
+        catalogue: the items of a kind the caller may open (see
+            `Catalogue`). With one, every kind has its ``<kind>_list`` tool;
+            without, an agent is told the id of what it works on.
         default: whether the toolsets are served to a client whose URL names
             none. Off, a client asks for them (``/mcp?documents,decks``).
     """
@@ -103,6 +114,7 @@ class Rooms:
     admit: Optional[Admit] = None
     authorize: Optional[Authorize] = None
     seed: Optional[Seed] = None
+    catalogue: Optional[Catalogue] = None
     default: bool = True
     agent_name: str = "Agent"
     idle_timeout: float = 300.0
@@ -147,11 +159,28 @@ class Rooms:
         )
 
 
-@lru_cache(maxsize=1)
+_PROCESS_ROOMS: List[Rooms] = []
+
+
+def use_rooms(rooms: Rooms) -> None:
+    """Say the rooms of this process, before any extension is loaded from its
+    entry point: what a host that builds its `Rooms` itself calls (the
+    `loro-sync-mcp-server` command, a package's own server). Said once."""
+    if _PROCESS_ROOMS and _PROCESS_ROOMS[0] is not rooms:
+        raise RuntimeError("The rooms of this process are said once")
+    if not _PROCESS_ROOMS:
+        _PROCESS_ROOMS.append(rooms)
+
+
 def discover_rooms() -> Rooms:
     """The rooms of this process, for the extensions loaded from their entry
-    points: what the one `loro_sync.mcp.rooms` entry point installed says,
-    or else the environment. Read once."""
+    points: the ones `use_rooms` said, or what the one `loro_sync.mcp.rooms`
+    entry point installed says, or else the environment. Read once."""
+    return _PROCESS_ROOMS[0] if _PROCESS_ROOMS else _configured_rooms()
+
+
+@lru_cache(maxsize=1)
+def _configured_rooms() -> Rooms:
     from importlib import metadata
 
     points = list(metadata.entry_points(group=ROOMS_ENTRY_POINT_GROUP))
@@ -184,24 +213,43 @@ WRITE = "write"
 
 
 class KindExtension(McpExtension):
-    """One kind's toolset. Subclasses give `kind`, a description and tools."""
+    """One kind's toolset, shipped by the package that owns the kind.
+
+    Subclasses give `kind` (the kind of its rooms), `toolset`, `plugin` (the
+    name of its manifest and of its entry point), `version`, `model`, a
+    description and tools. `model` is called with the room's `LoroDoc` and
+    ``origin=``, once per session, and answers what the tools read and
+    write: it has `batch()` (a context manager inside which nothing is
+    committed), and for a kind with `seeds`, `seeded`, `seed(content)` and
+    `repair()`.
+    """
 
     kind: str = ""
+    toolset: str = ""
+    plugin: str = ""
+    version: str = ""
+    model: Optional[Callable[..., Any]] = None
     description: str = ""
     instructions: str = ""
+    # What a peer's selection is, in the kind's words ("the slide they are on").
+    where: str = ""
     # The kind's clients seed its rooms (a deck, a spreadsheet): an empty
     # one is seeded here as they would, and its model has `seeded`, `seed`
     # and `repair`.
     seeds: bool = False
 
     def __init__(self, rooms: Rooms):
+        for said in ("kind", "toolset", "plugin", "version"):
+            if not getattr(self, said):
+                raise ValueError(f"{type(self).__name__} names no {said}")
+        if type(self).model is None:
+            raise ValueError(f"{type(self).__name__} names no model")
         self.rooms = rooms
-        self.toolset = TOOLSETS[self.kind]
 
     def manifest(self) -> PluginManifest:
         return PluginManifest(
-            name=f"loro-sync-{self.kind}s",
-            version=__version__,
+            name=self.plugin,
+            version=self.version,
             description=self.description,
             author="Datalayer",
             tags=["loro-sync", "collaboration", self.kind],
@@ -225,7 +273,9 @@ class KindExtension(McpExtension):
 
     async def _session(self, room_id: str, action: str) -> RoomSession:
         try:
-            session = await self.rooms.sessions.session(self.kind, room_id, await self.rooms.caller())
+            session = await self.rooms.sessions.session(
+                self.kind, room_id, await self.rooms.caller(), type(self).model
+            )
             if self.rooms.authorize is not None:
                 self.rooms.authorize(session, action)
         except (RoomUnavailable, ValueError) as error:
@@ -309,6 +359,60 @@ class KindExtension(McpExtension):
             toolset=self.toolset,
         )
 
+    def shared(self) -> List[ToolSpec]:
+        """The tools every kind has, from the frame: ``<kind>_list`` where
+        the deployment has a catalogue, and ``<kind>_get_presence``."""
+
+        async def list_items(
+            space: Annotated[
+                Optional[str],
+                Field(description="A Space, by its uid or its handle; every Space you may reach when left out."),
+            ] = None,
+            offset: Annotated[int, Field(description="The first item to answer, from 0.", ge=0)] = 0,
+            limit: Annotated[int, Field(description="How many items to answer.", ge=1, le=200)] = 50,
+        ) -> Dict[str, Any]:
+            return await self.list_items(space, offset, limit)
+
+        async def get_presence(room_id: str) -> Dict[str, Any]:
+            return await self.get_presence(room_id)
+
+        # Said here and not in the signature: the kind is the instance's, and
+        # a signature's annotations are read without it.
+        get_presence.__annotations__ = {
+            "room_id": Annotated[str, Field(description=f"The {self.kind}'s id: the room to look in.")],
+            "return": Dict[str, Any],
+        }
+
+        noun = self.kind.capitalize()
+        list_items.__doc__ = (
+            f"The {self.kind}s you may open, a page at a time.\n\nReturns `total`, `offset` and the "
+            f"`{self.kind}s` of the page: each with its `id`, which the other {self.kind}_ tools take as "
+            "`room_id`, and its `name`."
+        )
+        get_presence.__doc__ = (
+            f"Who has the {self.kind} open right now.\n\nReturns `you` (how you show to them), your "
+            "`access` (`update` or `view`) and the `peers`: each one's `user` and `selection`."
+            + (f" A selection is {self.where}." if self.where else "")
+        )
+        specs = [self.spec("get_presence", get_presence, f"Who Is In The {noun}", read_only=True)]
+        if self.rooms.catalogue is not None:
+            specs.insert(0, self.spec("list", list_items, f"List {noun}s", read_only=True))
+        return specs
+
+    async def list_items(self, space: Optional[str], offset: int, limit: int) -> Dict[str, Any]:
+        if self.rooms.catalogue is None:
+            raise ToolError(f"This server does not list {self.kind}s: name one by its id.")
+        try:
+            items = await self.rooms.catalogue(self.kind, await self.rooms.caller(), space or None)
+            positions = page(len(items), offset, limit)
+        except (RoomUnavailable, ValueError) as error:
+            raise ToolError(str(error)) from error
+        return {
+            "total": len(items),
+            "offset": positions.start,
+            f"{self.kind}s": [items[position] for position in positions],
+        }
+
     async def get_presence(self, room_id: str) -> Dict[str, Any]:
         async with self.read(room_id, load=False) as session:
             client = session.client
@@ -348,9 +452,9 @@ def page(total: int, offset: int, limit: int) -> range:
 __all__ = [
     "READ",
     "ROOMS_ENTRY_POINT_GROUP",
-    "TOOLSETS",
     "WRITE",
     "Authorize",
+    "Catalogue",
     "KindExtension",
     "Rooms",
     "Seed",
@@ -359,4 +463,5 @@ __all__ = [
     "blank_seed",
     "discover_rooms",
     "page",
+    "use_rooms",
 ]

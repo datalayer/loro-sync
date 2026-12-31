@@ -1,12 +1,14 @@
 # Copyright (c) 2025-2026 Datalayer, Inc.
 # Distributed under the terms of the MIT License.
 
-"""`loro-sync-mcp-server`: the four toolsets over streamable HTTP or stdio.
+"""`loro-sync-mcp-server`: the toolsets of the kinds installed (notebooks, and
+those of `datalayer_docs`, `datalayer_decks`, `datalayer_cells` and
+`datalayer_boards` when they are), over streamable HTTP or stdio.
 
     loro-sync-mcp-server --websocket-url ws://localhost:3002
 
 A client picks toolsets in the URL, as on any `reactor_mcp_server`:
-``/mcp`` serves the four, ``/mcp?only=documents`` the documents' tools only,
+``/mcp`` serves them all, ``/mcp?only=documents`` the documents' tools only,
 ``/mcp?without=spreadsheets`` all but the spreadsheets'. `--toolsets` says
 what a URL naming none gets; over stdio it is the selection.
 """
@@ -19,7 +21,7 @@ import os
 from typing import List, Optional
 
 from ..constants import DEFAULT_MCP_HOST, DEFAULT_MCP_PORT
-from . import extensions
+from . import kind_extensions
 from .extension import (
     AGENT_NAME_ENV,
     DEFAULT_WEBSOCKET_URL,
@@ -36,7 +38,7 @@ from .locator import DirectLocator, DoorLocator, RoomLocator
 def parser() -> argparse.ArgumentParser:
     parsed = argparse.ArgumentParser(
         prog="loro-sync-mcp-server",
-        description="Serve tools on loro-sync rooms (documents, decks, spreadsheets, notebooks) over MCP.",
+        description="Serve tools on loro-sync rooms over MCP: the toolset of each kind installed.",
     )
     parsed.add_argument("--transport", choices=("streamable-http", "stdio"), default="streamable-http")
     parsed.add_argument("--host", default=DEFAULT_MCP_HOST)
@@ -117,7 +119,7 @@ def main(argv: Optional[List[str]] = None) -> None:
         rooms = rooms_of(arguments)
     except ValueError as error:
         raise SystemExit(str(error)) from error
-    host = build_host(extensions(rooms), name="loro-sync-mcp-server")
+    host = build_host(kind_extensions(rooms), name="loro-sync-mcp-server")
     selection = parse_selection(arguments.toolsets) if arguments.toolsets else None
 
     if arguments.transport == "stdio":

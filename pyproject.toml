@@ -73,13 +73,12 @@ Issues = "https://github.com/datalayer/loro-sync/issues"
 loro-sync-ws-server = "loro_sync.cli:main"
 loro-sync-mcp-server = "loro_sync.mcp.__main__:main"
 
-# One MCP extension per kind, each its own toolset, for any reactor_mcp_server
-# host. Their rooms: the `loro_sync.mcp.rooms` entry point of the deployment,
+# The notebooks' toolset, for any reactor_mcp_server host. The toolset of every
+# other kind ships with the package that owns the kind (datalayer_docs,
+# datalayer_decks, datalayer_cells, datalayer_boards), in the same group.
+# Their rooms: the `loro_sync.mcp.rooms` entry point of the deployment,
 # or the environment (LORO_SYNC_WEBSOCKET_URL, LORO_SYNC_DOOR_URL).
 [project.entry-points."reactor.mcp.extensions"]
-loro-sync-documents = "loro_sync.mcp:documents"
-loro-sync-decks = "loro_sync.mcp:decks"
-loro-sync-spreadsheets = "loro_sync.mcp:spreadsheets"
 loro-sync-notebooks = "loro_sync.mcp:notebooks"
 
 [tool.hatch.version]
