@@ -100,6 +100,10 @@ async def test_toolsets_of_tools_that_say_what_they_are(served):
         assert said.read_only_hint is reads, tool.name
         if reads:
             assert said.idempotent_hint is True and said.destructive_hint is False, tool.name
+    # Destructive is a tool that removes something. An edit that replaces a text is a write.
+    assert [tool.name for tool in tools if tool.name.startswith("notebook_") and tool.annotations.destructive_hint] == [
+        "notebook_delete_cell"
+    ]
     for tool in tools:
         if tool.name.startswith("notebook_") or tool.name.endswith("_get_presence"):
             for name, argument in tool.input_schema["properties"].items():

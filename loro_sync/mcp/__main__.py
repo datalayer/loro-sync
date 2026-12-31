@@ -111,6 +111,7 @@ def rooms_of(arguments: argparse.Namespace) -> Rooms:
 def main(argv: Optional[List[str]] = None) -> None:
     from reactor_mcp_server import build_host, parse_selection
     from reactor_mcp_server.app import create_mcp_app
+    from reactor_mcp_server.extensions import apps
 
     arguments = parser().parse_args(argv)
     # Logs go to stderr: over stdio, stdout is the protocol.
@@ -119,7 +120,9 @@ def main(argv: Optional[List[str]] = None) -> None:
         rooms = rooms_of(arguments)
     except ValueError as error:
         raise SystemExit(str(error)) from error
-    host = build_host(kind_extensions(rooms), name="loro-sync-mcp-server")
+    # The kinds' toolsets, and the foundation's extension that serves the
+    # page of a kind that has one (MCP Apps).
+    host = build_host([*kind_extensions(rooms), apps.extension()], name="loro-sync-mcp-server")
     selection = parse_selection(arguments.toolsets) if arguments.toolsets else None
 
     if arguments.transport == "stdio":
