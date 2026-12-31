@@ -198,12 +198,16 @@ In Python, without entry points:
 
 ```python
 from reactor_mcp_server import build_host
+from reactor_mcp_server.extensions import apps
 from loro_sync.mcp import DirectLocator, Rooms, blank_seed, kind_extensions
 
 rooms = Rooms(locator=DirectLocator("ws://localhost:3002"), seed=blank_seed)
 # Every kind's toolset installed, on these rooms (`use_rooms(rooms)`, then the entry points).
-host = build_host(kind_extensions(rooms), name="my-server")
+host = build_host([*kind_extensions(rooms), apps.extension()], name="my-server")
 ```
+
+`apps` is `reactor_mcp_server.extensions.apps`: the extension that serves the
+page of a kind that has one ([A kind's page](#a-kinds-page)).
 
 ### A kind's toolset
 
@@ -245,6 +249,61 @@ never the item written again whole. `self.shared()` adds the tools every kind
 has: `<kind>_get_presence`, and `<kind>_list` where the deployment has a
 `catalogue`. A model refuses with `ValueError`, `KeyError` or `IndexError`:
 the agent reads the sentence, and nothing is committed.
+
+### A kind's page
+
+A kind can be drawn in a conversation, by a host of
+[MCP Apps](https://github.com/modelcontextprotocol/ext-apps) (specification
+2026-01-26). Its package names the package that ships its drawing (`view`)
+and offers `<kind>_show`; the frame does the rest:
+
+```python
+class BoardsExtension(KindExtension):
+    ...
+    view = "datalayer_boards"   # datalayer_boards/view/view.js (and view.css), built with the package
+
+    def tools(self):
+        async def show(room_id: str):
+            """Show a board in the conversation."""
+            async with self.read(room_id) as session:
+                board = session.model.to_dict()
+                return self.shown(
+                    f"The board {board['title']} is shown.",  # what the model reads
+                    {"board": board},                         # what the page draws
+                    {"room_id": room_id},                     # what was asked: the page sends it back to ask again
+                )
+
+        return [self.show_spec(show, "Show Board"), *self.shared()]
+```
+
+- **The page.** `ui://<plugin>/view.html`, one document
+  (`text/html;profile=mcp-app`), written by `loro_sync.mcp.pages`: the kind's
+  script and stylesheet, and the lines that speak with the host
+  (`ui/initialize`, `ui/notifications/tool-result`, `tools/call`,
+  `ui/open-link`, `ui/notifications/size-changed`). It is contributed to the
+  foundation's `mcp-apps` extension, which the host loads beside the kind's
+  (`reactor_mcp_server.extensions.apps.extension()`): a host without it
+  refuses to build a server with a show tool.
+- **The tool.** `<kind>_show` is listed with `_meta.ui.resourceUri`. It is a
+  read. It answers a sentence (`content`), which is all a model or a host
+  without pages needs, and the data the page draws (`structuredContent`).
+- **The drawing.** The kind's script sets
+  `window.datalayerView = { render(root, data, host) }`. It is called with
+  each result: the one the host hands the page, and the one of each call the
+  page makes itself (`host.show(changed)`: another page, a refresh; one call
+  of `<kind>_show` through the host, checked as any other). Nothing is
+  polled, and MCP Apps has no message by which a server tells a page that
+  its artifact changed: the page shows what the tool answered, until asked
+  again.
+- **What the page cannot do.** It holds no token and fetches nothing: no
+  origin is declared for it (`_meta.ui.csp` is left out, the restrictive
+  default of the specification), and the document carries its own
+  `Content-Security-Policy`, which a request must pass too:
+  `default-src 'none'`, pictures and fonts from the document itself only,
+  no frame, no form, and as scripts the two the frame wrote, named by their
+  SHA-256. A script that came in an artifact is not one of them, wherever it
+  landed in the page. A kind's drawing writes an artifact's text as text and
+  asks the host to open a link (`host.open`: `https`, `http` or `mailto`).
 
 ## Tools
 

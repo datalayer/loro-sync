@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.5.1
+
+- A kind's page (MCP Apps, specification 2026-01-26): a `KindExtension` that
+  names `view`, the package shipping its drawing (`<package>/view/view.js`,
+  `view.css`), serves `ui://<plugin>/view.html` and offers `<kind>_show`
+  (`show_spec`, answered with `shown`: a sentence, and the data the page
+  draws). `loro_sync.mcp.pages` writes the document: the kind's script, the
+  lines that speak with the host, and a `Content-Security-Policy` that lets
+  nothing be fetched and no other script run. The host loads the
+  foundation's `mcp-apps` extension; `loro-sync-mcp-server` does.
+
 ## 2.5.0
 
 - The kind `board`: its rooms are joined and relayed (`KINDS`, `KIND_BOARD`,

@@ -25,7 +25,7 @@ from typing import (
 )
 
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import ToolAnnotations
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import Field
 from reactor import PluginCompatibility, PluginManifest
 from reactor_mcp_server import McpExtension, Toolset, ToolSpec
@@ -33,6 +33,7 @@ from reactor_mcp_server import McpExtension, Toolset, ToolSpec
 from ..client import RoomError
 from ..constants import DEFAULT_WEBSOCKET_HOST, DEFAULT_WEBSOCKET_PORT
 from .locator import DirectLocator, DoorLocator, RoomLocator, RoomUnavailable
+from .pages import page_document, page_uri, read_view
 from .sessions import ORIGIN, Admit, Caller, ReadOnlyRoom, RoomSession, RoomSessions
 
 # A deployment that keeps its rooms elsewhere than a URL in the environment
@@ -210,6 +211,8 @@ def annotations(title: str, *, read_only: bool = False, destructive: bool = Fals
 
 READ = "read"
 WRITE = "write"
+# The verb of the tool a host draws as the kind's page.
+SHOW = "show"
 
 
 class KindExtension(McpExtension):
@@ -237,6 +240,9 @@ class KindExtension(McpExtension):
     # one is seeded here as they would, and its model has `seeded`, `seed`
     # and `repair`.
     seeds: bool = False
+    # The package that ships what draws one artifact of the kind
+    # (``<package>/view/view.js``): with it the kind has a page.
+    view: str = ""
 
     def __init__(self, rooms: Rooms):
         for said in ("kind", "toolset", "plugin", "version"):
@@ -268,6 +274,67 @@ class KindExtension(McpExtension):
 
     def on_stop(self) -> None:
         self.rooms.sessions.shutdown()
+
+    # -- the kind's page
+
+    def view_source(self) -> tuple[str, str]:
+        """The script and the stylesheet that draw one artifact of the kind."""
+        return read_view(self.view)
+
+    def contributions(self) -> Sequence[tuple[Any, Any]]:
+        """The kind's page, served by the foundation's apps extension: no
+        origin reached, no permission asked."""
+        if not self.view:
+            return ()
+        from reactor_mcp_server.extensions.apps import UI_RESOURCES, UiResource
+
+        script, style = self.view_source()
+        noun = self.kind.capitalize()
+        return (
+            (
+                UI_RESOURCES,
+                UiResource(
+                    page_uri(self.plugin),
+                    page_document(
+                        title=noun,
+                        tool=f"{self.kind}_{SHOW}",
+                        name=self.plugin,
+                        version=self.version,
+                        script=script,
+                        style=style,
+                    ),
+                    prefers_border=True,
+                    name=f"{self.plugin}-view",
+                    title=noun,
+                    description=f"One {self.kind}, drawn from what {self.kind}_{SHOW} answers.",
+                ),
+            ),
+        )
+
+    def show_spec(self, handler: Any, title: str) -> ToolSpec:
+        """``<kind>_show``: the tool whose answer a host of MCP Apps draws
+        as the kind's page. A read; what it answers is made with `shown`."""
+        if not self.view:
+            raise ValueError(f"{type(self).__name__} names no view: it has no page to show")
+        return ToolSpec(
+            name=f"{self.kind}_{SHOW}",
+            handler=handler,
+            title=title,
+            annotations=annotations(title, read_only=True),
+            toolset=self.toolset,
+            ui=page_uri(self.plugin),
+        )
+
+    @staticmethod
+    def shown(text: str, data: Dict[str, Any], query: Dict[str, Any]) -> CallToolResult:
+        """What a show tool answers: a sentence for the model and for a host
+        that draws no page, and the data the page draws. `query` is what was
+        asked, which the page sends back with what changed when it asks
+        again (another page, a refresh)."""
+        return CallToolResult(
+            content=[TextContent(type="text", text=text)],
+            structured_content={**data, "query": query},
+        )
 
     # -- a tool call
 
@@ -452,6 +519,7 @@ def page(total: int, offset: int, limit: int) -> range:
 __all__ = [
     "READ",
     "ROOMS_ENTRY_POINT_GROUP",
+    "SHOW",
     "WRITE",
     "Authorize",
     "Catalogue",

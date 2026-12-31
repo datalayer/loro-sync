@@ -28,5 +28,6 @@ until a cell it reads changes.
 | `locator.py` | `RoomLocator`: where a room lives for a caller. `DirectLocator` (one URL), `DoorLocator` (a door answers the endpoint and the token) |
 | `sessions.py` | `RoomSessions`: one `RoomClient` per room and caller, kept while used, closed when idle |
 | `extension.py` | `Rooms` (the configuration the extensions share: where rooms live, who calls, what an empty deck or spreadsheet room starts from, which items a caller may open) and `KindExtension`, the base of every kind's toolset: the frame of a tool call, the seed of an empty room, the tools every kind has |
+| `pages.py` | the page of a kind, for a host of MCP Apps: the document around a kind's drawing, its policy, and the lines that speak with the host |
 | `notebooks.py` | the notebooks' tools |
 | `__main__.py` | the `loro-sync-mcp-server` command |
