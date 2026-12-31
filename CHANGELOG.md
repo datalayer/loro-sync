@@ -10,6 +10,8 @@
   lines that speak with the host, and a `Content-Security-Policy` that lets
   nothing be fetched and no other script run. The host loads the
   foundation's `mcp-apps` extension; `loro-sync-mcp-server` does.
+- `notebook_set_cell_source` and `notebook_edit_cell_source` are writes, not
+  destructive: only `notebook_delete_cell` removes something.
 
 ## 2.5.0
 

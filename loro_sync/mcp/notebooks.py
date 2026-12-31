@@ -205,8 +205,8 @@ class NotebooksExtension(KindExtension):
             self.spec("insert_cell", insert_cell, "Insert Notebook Cell"),
             self.spec("delete_cell", delete_cell, "Delete Notebook Cell", destructive=True),
             self.spec("move_cell", move_cell, "Move Notebook Cell", idempotent=True),
-            self.spec("set_cell_source", set_cell_source, "Set Cell Source", destructive=True, idempotent=True),
-            self.spec("edit_cell_source", edit_cell_source, "Edit Cell Source", destructive=True),
+            self.spec("set_cell_source", set_cell_source, "Set Cell Source", idempotent=True),
+            self.spec("edit_cell_source", edit_cell_source, "Edit Cell Source"),
             self.spec("get_presence", get_presence, "Who Is In The Notebook", read_only=True),
         ]
 
