@@ -28,7 +28,7 @@ describe('the protocol', () => {
   it('loads without Lexical, React or Node, and exports the room API', () => {
     expect(typeof core.joinRoom).toBe('function');
     expect(typeof core.Presence).toBe('function');
-    expect(core.KINDS).toEqual(['document', 'deck', 'spreadsheet', 'notebook']);
+    expect(core.KINDS).toEqual(['document', 'deck', 'spreadsheet', 'notebook', 'board']);
     expect('Relay' in core).toBe(false);
     expect('LoroCollaborationPlugin' in core).toBe(false);
   });

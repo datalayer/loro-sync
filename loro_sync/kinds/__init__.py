@@ -16,6 +16,7 @@ from typing import Any, Dict, Optional
 from loro import LoroDoc
 
 from ..protocol import (
+    KIND_BOARD,
     KIND_DECK,
     KIND_DOCUMENT,
     KIND_NOTEBOOK,
@@ -63,6 +64,7 @@ def default_handlers() -> Dict[str, KindHandler]:
         KIND_NOTEBOOK: NotebookHandler(),
         KIND_SPREADSHEET: OpaqueKindHandler(KIND_SPREADSHEET),
         KIND_DECK: OpaqueKindHandler(KIND_DECK),
+        KIND_BOARD: OpaqueKindHandler(KIND_BOARD),
     }
 
 

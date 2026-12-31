@@ -24,7 +24,7 @@ def test_the_message_types_are_the_contract():
     assert (protocol.CLOSE_TOKEN_EXPIRED, protocol.CLOSE_OPEN_ELSEWHERE) == (1008, 4009)
     assert protocol.FATAL_CLOSE_CODES == {4001, 4003, 4004}
     assert protocol.RENEWABLE_CLOSE_CODES == {1008, 4003}
-    assert set(protocol.KINDS) == {"document", "deck", "spreadsheet", "notebook"}
+    assert set(protocol.KINDS) == {"document", "deck", "spreadsheet", "notebook", "board"}
 
 
 @pytest.mark.parametrize("frame", [b"", b"\x00", b"\x0b", b"\xff\x01", "text"])

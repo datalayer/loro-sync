@@ -43,11 +43,15 @@ export type DeckSelection = { slide: string; path?: Array<string | number> };
  */
 export type NotebookSelection = { cell: string; anchor?: string; focus?: string };
 
+/** The card a person has open on a board. */
+export type BoardSelection = { card: string };
+
 export type SelectionByKind = {
   document: DocumentSelection;
   spreadsheet: SpreadsheetSelection;
   deck: DeckSelection;
   notebook: NotebookSelection;
+  board: BoardSelection;
 };
 
 /** The value a peer publishes. */
