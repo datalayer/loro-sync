@@ -7,14 +7,18 @@ happens, and what the editors write is what the tools read. The agent shows
 in the room's presence, where it edits.
 
 It is built on [`reactor_mcp_server`](https://github.com/datalayer/reactor):
-four extensions, one per kind, each with a toolset of its own.
+one extension per kind, each with a toolset of its own. `loro_sync.mcp` is
+the frame they are all written in (`Rooms`, `KindExtension`) and the
+notebooks' toolset. The toolset of every other kind ships with the package
+that owns the kind, and is installed with it.
 
-| Toolset | Kind | Tools |
-| --- | --- | --- |
-| `documents` | `document` | 12, named `document_*` |
-| `decks` | `deck` | 14, named `deck_*` |
-| `spreadsheets` | `spreadsheet` | 10, named `spreadsheet_*` |
-| `notebooks` | `notebook` | 8, named `notebook_*` |
+| Toolset | Kind | Tools | Ships with |
+| --- | --- | --- | --- |
+| `documents` | `document` | named `document_*` | `datalayer_docs` |
+| `decks` | `deck` | named `deck_*` | `datalayer_decks` |
+| `spreadsheets` | `spreadsheet` | named `spreadsheet_*` | `datalayer_cells` |
+| `boards` | `board` | named `board_*` | `datalayer_boards` |
+| `notebooks` | `notebook` | 8, named `notebook_*` | `loro-sync[mcp]` |
 
 `notebooks` is one toolset. Its tools here edit the notebook in its
 Loro room, with the people who have it open, and run nothing (there is no
@@ -26,7 +30,7 @@ toolset of its own, `notebooks-yjs`, and none of these tools are in it.
 ## Install and run
 
 ```bash
-pip install "loro-sync[mcp,formulas]"
+pip install "loro-sync[mcp,formulas]" datalayer_docs datalayer_decks datalayer_cells datalayer_boards
 
 # The rooms: a loro-sync server on ws://localhost:3002
 loro-sync-ws-server
@@ -152,9 +156,10 @@ closes:
 
 ### In another host
 
-The four extensions are registered under the `reactor.mcp.extensions` entry
-point group, so a reactor MCP host that has `loro-sync[mcp]` installed
-discovers them. There they are opt-in (`?only=documents`), and read where the
+The extensions are registered under the `reactor.mcp.extensions` entry
+point group (`loro-sync-notebooks`, `datalayer-docs`, `datalayer-decks`,
+`datalayer-cells`, `datalayer-boards`), so a reactor MCP host that has their
+packages installed discovers them. There they are opt-in (`?only=documents`), and read where the
 rooms are from the environment variables above.
 
 A host that locates rooms its own way (its own door, its callers' identity,
@@ -180,11 +185,12 @@ def rooms() -> Rooms:
         admit=my_admission,      # once when a room opens; raises RoomUnavailable to refuse
         authorize=my_rule,       # at every call, in memory; raises to refuse a read or a write
         seed=my_saved_content,   # once when a deck or spreadsheet room is found empty: what it starts from
+        catalogue=my_items,      # the items of a kind the caller may open: gives every kind its <kind>_list
         default=False,           # the toolsets are served to the clients that name them
     )
 ```
 
-The four extensions share that one `Rooms`, so a process has one set of open
+The extensions share that one `Rooms`, so a process has one set of open
 rooms. Give the agent a `user_id` that is not the person's: peers with one
 user id show as one collaborator.
 
@@ -192,17 +198,59 @@ In Python, without entry points:
 
 ```python
 from reactor_mcp_server import build_host
-from loro_sync.mcp import DirectLocator, Rooms, blank_seed, extensions
+from loro_sync.mcp import DirectLocator, Rooms, blank_seed, kind_extensions
 
 rooms = Rooms(locator=DirectLocator("ws://localhost:3002"), seed=blank_seed)
-host = build_host(extensions(rooms), name="my-server")
+# Every kind's toolset installed, on these rooms (`use_rooms(rooms)`, then the entry points).
+host = build_host(kind_extensions(rooms), name="my-server")
 ```
+
+### A kind's toolset
+
+A package that owns a kind ships its toolset: a `KindExtension` named in the
+`reactor.mcp.extensions` entry points. The frame gives it the rooms, the
+caller, the session kept per room and caller, and the two blocks a tool is
+written in: `read` (the synced document, nothing committed) and `write` (what
+the block changes is one Loro update, sent before the tool answers; a block
+that raises changes nothing).
+
+```python
+from loro_sync.mcp import KindExtension, discover_rooms
+
+class BoardsExtension(KindExtension):
+    kind = "board"               # the kind of its rooms
+    toolset = "boards"
+    plugin = "datalayer-boards"  # the manifest's name, and the entry point's
+    version = __version__
+    model = BoardModel           # called with the room's LoroDoc and origin=
+    seeds = True                 # its clients seed the room: the model has seeded, seed(content), repair()
+    description = "Read and edit a board with the people who have it open."
+
+    def tools(self):
+        async def move_card(room_id: str, card: str, column: str) -> dict:
+            """Move a card to a column. Returns the card's `column` and `position`."""
+            async with self.write(room_id) as session:
+                return session.model.move_card(card, column)
+
+        return [self.spec("move_card", move_card, "Move Card", idempotent=True), *self.shared()]
+
+def extension() -> BoardsExtension:
+    return BoardsExtension(discover_rooms())
+```
+
+A tool is named `<kind>_<verb>` (`self.spec`), takes the room's id as
+`room_id`, answers a dict and says what it `Returns`. An edit is a small
+operation on the room's document (a tree move, a list insert, a text splice),
+never the item written again whole. `self.shared()` adds the tools every kind
+has: `<kind>_get_presence`, and `<kind>_list` where the deployment has a
+`catalogue`. A model refuses with `ValueError`, `KeyError` or `IndexError`:
+the agent reads the sentence, and nothing is committed.
 
 ## Tools
 
 Every tool has a title, says what it returns, and carries its annotations
 (read-only, destructive, idempotent; none reaches outside the room). Results
-are structured: an MCP client reads them in `structuredContent.result`. A
+are structured: an MCP client reads them in `structuredContent`. A
 refusal (no such block, a read-only room, an empty room) is a tool error with
 a message for the agent.
 

@@ -17,20 +17,21 @@ from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 from reactor_mcp_server import McpExtension, build_host  # noqa: E402
 
 import loro_sync.mcp as loro_mcp  # noqa: E402
-from loro_sync import MemoryStore, RoomServer  # noqa: E402
+from loro_sync import DeckModel, MemoryStore, RoomServer  # noqa: E402
 from loro_sync.mcp import (  # noqa: E402
     Caller,
     DirectLocator,
     DoorLocator,
     RoomLocation,
+    Rooms,
     RoomSessions,
     RoomUnavailable,
-    Rooms,
-    extensions,
 )
 from loro_sync.mcp import extension as extension_module  # noqa: E402
 from loro_sync.mcp.__main__ import parser, rooms_of  # noqa: E402
 from loro_sync.rooms import serve_websockets  # noqa: E402
+
+from .helpers import mcp_extensions as extensions  # noqa: E402
 
 ROOM_TOKENS = {"room-token-editor": "update", "room-token-viewer": "view"}
 
@@ -106,7 +107,7 @@ class Host:
         return self.who
 
     async def call(self, tool: str, **arguments):
-        return (await self.mcp.call_tool(tool, arguments)).structured_content["result"]
+        return (await self.mcp.call_tool(tool, arguments)).structured_content
 
 
 # -- the door
@@ -302,19 +303,29 @@ async def test_a_room_open_elsewhere_says_so(room_server):
         await host.rooms.sessions.close()
 
 
-async def test_an_unknown_kind_and_a_nameless_room_are_refused():
+async def test_a_nameless_room_is_refused():
     sessions = RoomSessions(DirectLocator("ws://localhost:1"))
-    with pytest.raises(RoomUnavailable, match="No kind of room"):
-        await sessions.session("drawing", "x", Caller())
     with pytest.raises(RoomUnavailable, match="named by its id"):
-        await sessions.session("deck", " ", Caller())
+        await sessions.session("deck", " ", Caller(), DeckModel)
 
 
 async def test_a_room_server_that_is_not_there_says_so():
     sessions = RoomSessions(DirectLocator("ws://localhost:1"), open_timeout=0.3)
     with pytest.raises(RoomUnavailable, match="did not answer in time"):
-        await sessions.session("deck", "k", Caller())
+        await sessions.session("deck", "k", Caller(), DeckModel)
     assert len(sessions) == 0
+
+
+def test_a_host_that_builds_its_rooms_says_them_once(monkeypatch):
+    """A host with rooms of its own (a command line, a package's server)
+    says them before its extensions load: they are the rooms of the process."""
+    monkeypatch.setattr(extension_module, "_PROCESS_ROOMS", [])
+    mine = Rooms(locator=DirectLocator("ws://mine.test"))
+    loro_mcp.use_rooms(mine)
+    loro_mcp.use_rooms(mine)
+    assert loro_mcp.discover_rooms() is mine and loro_mcp.notebooks().rooms is mine
+    with pytest.raises(RuntimeError, match="said once"):
+        loro_mcp.use_rooms(Rooms(locator=DirectLocator("ws://other.test")))
 
 
 # -- configuration
@@ -352,7 +363,7 @@ def test_the_command_line_names_the_rooms():
         parser().parse_args(["--transport", "sse"])
 
 
-def test_the_entry_points_are_the_four_extensions(monkeypatch):
+def test_the_entry_point_is_the_notebooks_extension(monkeypatch):
     if sys.version_info < (3, 11):
         pytest.skip("tomllib")
     import tomllib
@@ -360,7 +371,7 @@ def test_the_entry_points_are_the_four_extensions(monkeypatch):
     project = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())["project"]
     assert project["scripts"]["loro-sync-mcp-server"] == "loro_sync.mcp.__main__:main"
     points = project["entry-points"]["reactor.mcp.extensions"]
-    assert sorted(points) == ["loro-sync-decks", "loro-sync-documents", "loro-sync-notebooks", "loro-sync-spreadsheets"]
+    assert sorted(points) == ["loro-sync-notebooks"]
 
     # Whatever another distribution of this environment configures is not read.
     from importlib import metadata
@@ -368,7 +379,7 @@ def test_the_entry_points_are_the_four_extensions(monkeypatch):
     monkeypatch.setattr(metadata, "entry_points", lambda group=None: [])
     monkeypatch.delenv("LORO_SYNC_DOOR_URL", raising=False)
     monkeypatch.setenv("LORO_SYNC_WEBSOCKET_URL", "ws://rooms.test:7")
-    extension_module.discover_rooms.cache_clear()
+    extension_module._configured_rooms.cache_clear()
     try:
         loaded = []
         for name, value in sorted(points.items()):
@@ -382,10 +393,10 @@ def test_the_entry_points_are_the_four_extensions(monkeypatch):
         assert loaded[0].rooms.locator.websocket_url == "ws://rooms.test:7"
         host = build_host(loaded, name="discovered")
         assert host.build().tools == ()
-        assert [toolset.default for toolset in host.declared_toolsets()] == [False] * 4
+        assert [toolset.default for toolset in host.declared_toolsets()] == [False]
         host.stop()
     finally:
-        extension_module.discover_rooms.cache_clear()
+        extension_module._configured_rooms.cache_clear()
 
 
 def test_one_deployment_configures_the_rooms(monkeypatch):
@@ -403,21 +414,21 @@ def test_one_deployment_configures_the_rooms(monkeypatch):
     def entry_points(points):
         return lambda group=None: points if group == "loro_sync.mcp.rooms" else []
 
-    extension_module.discover_rooms.cache_clear()
+    extension_module._configured_rooms.cache_clear()
     try:
         monkeypatch.setattr(metadata, "entry_points", entry_points([Point("deployment:rooms", lambda: configured)]))
-        assert loro_mcp.decks().rooms is configured
-        extension_module.discover_rooms.cache_clear()
+        assert loro_mcp.notebooks().rooms is configured
+        extension_module._configured_rooms.cache_clear()
         monkeypatch.setattr(
             metadata, "entry_points", entry_points([Point("a:rooms", lambda: configured), Point("b:rooms", lambda: configured)])
         )
         with pytest.raises(RuntimeError, match="one entry point"):
-            loro_mcp.decks()
+            loro_mcp.notebooks()
         monkeypatch.setattr(metadata, "entry_points", entry_points([Point("a:rooms", lambda: "nothing")]))
         with pytest.raises(RuntimeError, match="not a Rooms"):
-            loro_mcp.decks()
+            loro_mcp.notebooks()
     finally:
-        extension_module.discover_rooms.cache_clear()
+        extension_module._configured_rooms.cache_clear()
 
 
 async def test_calls_arriving_together_open_one_session(room_server):

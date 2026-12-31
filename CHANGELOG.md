@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.5.0
+
+- The kind `board`: its rooms are joined and relayed (`KINDS`, `KIND_BOARD`,
+  an opaque handler), and a person's selection in one is the card they have
+  open (`BoardSelection`).
+- The MCP toolset of a kind ships with the package that owns the kind.
+  `KindExtension` takes everything about a kind from its subclass: `kind`,
+  `toolset`, `plugin`, `version` and `model`. The `documents`, `decks` and
+  `spreadsheets` toolsets leave this package for `datalayer_docs`,
+  `datalayer_decks` and `datalayer_cells` (entry points `datalayer-docs`,
+  `datalayer-decks`, `datalayer-cells`; the tools keep their names); the
+  entry points `loro-sync-documents`, `loro-sync-decks` and
+  `loro-sync-spreadsheets`, `loro_sync.mcp.extensions` and `TOOLSETS` are
+  gone. `notebooks` stays here.
+- `Rooms.catalogue`: the items of a kind a caller may open. With one, every
+  kind has its `<kind>_list` tool (`KindExtension.shared()`, which also gives
+  `<kind>_get_presence`).
+- `use_rooms`: a host that builds its `Rooms` itself says them before its
+  extensions load. `kind_extensions(rooms)` answers every kind's toolset
+  installed, and is what `loro-sync-mcp-server` serves.
+
 ## 2.4.0
 
 - `room.pending` and the `pending` event: true from a local edit until the

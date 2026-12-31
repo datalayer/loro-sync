@@ -8,9 +8,11 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Dict, Literal, Optional, Sequence, Union
 
+from nbmodel import NotebookModel
 from pydantic import Field
 from reactor_mcp_server import ToolSpec
 
+from ..__version__ import __version__
 from ..protocol import KIND_NOTEBOOK
 from .extension import KindExtension, page
 
@@ -39,6 +41,13 @@ def _clip_outputs(outputs: Any, limit: int) -> Any:
 
 class NotebooksExtension(KindExtension):
     kind = KIND_NOTEBOOK
+    # The Jupyter MCP server names its default toolset, the one on Loro, the
+    # same way: a host that loads both offers one toolset, with the tools
+    # that run cells in it.
+    toolset = "notebooks"
+    plugin = "loro-sync-notebooks"
+    version = __version__
+    model = NotebookModel
     description = "Read and edit a collaborative notebook's cells with the people who have it open (no execution)."
     instructions = (
         "A notebook is a list of cells, each with an id that stays its own while cells move. Read it with "

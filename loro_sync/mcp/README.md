@@ -3,8 +3,10 @@
 Tools for agents on the rooms of a loro-sync server, over
 [MCP](https://modelcontextprotocol.io): read and edit a document, a deck, a
 spreadsheet or a notebook while people have it open. Built on
-`reactor_mcp_server`: one extension and one toolset per kind (`documents`,
-`decks`, `spreadsheets`, `notebooks`).
+`reactor_mcp_server`: one extension and one toolset per kind. This package
+holds the frame they are written in and the notebooks' toolset; `documents`,
+`decks`, `spreadsheets` and `boards` ship with the package that owns the kind
+(`datalayer_docs`, `datalayer_decks`, `datalayer_cells`, `datalayer_boards`).
 
 ```bash
 pip install "loro-sync[mcp,formulas]"
@@ -25,6 +27,6 @@ until a cell it reads changes.
 | --- | --- |
 | `locator.py` | `RoomLocator`: where a room lives for a caller. `DirectLocator` (one URL), `DoorLocator` (a door answers the endpoint and the token) |
 | `sessions.py` | `RoomSessions`: one `RoomClient` per room and caller, kept while used, closed when idle |
-| `extension.py` | `Rooms` (the configuration the four extensions share: where rooms live, who calls, what an empty deck or spreadsheet room starts from) and `KindExtension`, the base of the four: the frame of a tool call, the seed of an empty room |
-| `documents.py`, `decks.py`, `spreadsheets.py`, `notebooks.py` | the tools of each kind |
+| `extension.py` | `Rooms` (the configuration the extensions share: where rooms live, who calls, what an empty deck or spreadsheet room starts from, which items a caller may open) and `KindExtension`, the base of every kind's toolset: the frame of a tool call, the seed of an empty room, the tools every kind has |
+| `notebooks.py` | the notebooks' tools |
 | `__main__.py` | the `loro-sync-mcp-server` command |
